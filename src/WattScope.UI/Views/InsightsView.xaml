@@ -1,0 +1,54 @@
+<UserControl x:Class="WattScope.UI.Views.InsightsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:conv="clr-namespace:WattScope.UI.Converters">
+    <UserControl.Resources>
+        <conv:AlertSeverityToBrushConverter x:Key="SevBrush" />
+    </UserControl.Resources>
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="0,0,6,16">
+            <DockPanel Margin="0,0,0,12">
+                <StackPanel>
+                    <TextBlock Text="{DynamicResource Nav.Insights}" Style="{StaticResource PageHeaderStyle}" />
+                    <TextBlock Text="{Binding StateExplanation}" Style="{StaticResource MutedBodyStyle}" Margin="0,3,0,0" />
+                </StackPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border Background="{DynamicResource AccentSoftBrush}" BorderBrush="{DynamicResource AccentEmeraldBrush}" BorderThickness="1" CornerRadius="10" Padding="12,5" Margin="0,0,10,0">
+                        <TextBlock Text="{Binding CurrentPowerState, StringFormat='State: {0}'}" Foreground="{DynamicResource AccentEmeraldBrush}" FontWeight="SemiBold" />
+                    </Border>
+                    <Button Content="Analyze Now" Style="{StaticResource AccentButtonStyle}" Command="{Binding RefreshInsightsCommand}" />
+                </StackPanel>
+            </DockPanel>
+
+            <Border Style="{StaticResource GlassBannerStyle}" Margin="0,0,0,12">
+                <TextBlock Text="{DynamicResource Insights.ReadOnlyDisclaimer}" Foreground="{DynamicResource WarningBrush}" FontWeight="SemiBold" TextWrapping="Wrap" />
+            </Border>
+
+            <ItemsControl ItemsSource="{Binding Insights}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                        <Border Style="{StaticResource GlassCardStyle}" Margin="0,0,0,10">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="6" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Border Background="{Binding Severity, Converter={StaticResource SevBrush}}" CornerRadius="3" />
+                                <StackPanel Grid.Column="1" Margin="12,0,12,0">
+                                    <TextBlock Text="{Binding LocalizedTitle}" FontWeight="Bold" FontSize="14" Foreground="{DynamicResource TextPrimaryBrush}" />
+                                    <TextBlock Text="{Binding LocalizedDescription}" Style="{StaticResource MutedBodyStyle}" Margin="0,3,0,0" />
+                                    <TextBlock Text="{Binding ActionNote}" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" Margin="0,4,0,0" />
+                                </StackPanel>
+                                <StackPanel Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding EstimatedMonthlySavingsKwh, StringFormat='~{0:F1} kWh/mo'}" FontWeight="SemiBold" Foreground="{DynamicResource AccentEmeraldBrush}" HorizontalAlignment="Right" />
+                                    <TextBlock Text="{Binding EstimatedMonthlySavingsVnd, StringFormat='~{0:N0} VNĐ/mo'}" Foreground="{DynamicResource AccentTealBrush}" HorizontalAlignment="Right" />
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

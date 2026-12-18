@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <RootNamespace>WattScope.BackgroundService</RootNamespace>
+    <AssemblyName>WattScope.BackgroundService</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\WattScope.Core\WattScope.Core.csproj" />
+    <ProjectReference Include="..\WattScope.Hardware\WattScope.Hardware.csproj" />
+    <ProjectReference Include="..\WattScope.Telemetry\WattScope.Telemetry.csproj" />
+    <ProjectReference Include="..\WattScope.PowerEstimator\WattScope.PowerEstimator.csproj" />
+    <ProjectReference Include="..\WattScope.EnergyEngine\WattScope.EnergyEngine.csproj" />
+    <ProjectReference Include="..\WattScope.BillingEngine\WattScope.BillingEngine.csproj" />
+    <ProjectReference Include="..\WattScope.TariffUpdater\WattScope.TariffUpdater.csproj" />
+    <ProjectReference Include="..\WattScope.Database\WattScope.Database.csproj" />
+    <ProjectReference Include="..\WattScope.SmartMeter\WattScope.SmartMeter.csproj" />
+    <ProjectReference Include="..\WattScope.Analytics\WattScope.Analytics.csproj" />
+    <ProjectReference Include="..\WattScope.Calibration\WattScope.Calibration.csproj" />
+    <ProjectReference Include="..\WattScope.Notifications\WattScope.Notifications.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="8.0.1" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="8.0.1" />
+    <PackageReference Include="Serilog" Version="4.4.2" />
+    <PackageReference Include="Serilog.Sinks.File" Version="6.0.0" />
+  </ItemGroup>
+</Project>

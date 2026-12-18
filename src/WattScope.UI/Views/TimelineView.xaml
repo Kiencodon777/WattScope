@@ -1,0 +1,83 @@
+<UserControl x:Class="WattScope.UI.Views.TimelineView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:WattScope.UI.Controls">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <DockPanel Margin="0,0,0,10">
+            <StackPanel>
+                <TextBlock Text="{DynamicResource Nav.Timeline}" Style="{StaticResource PageHeaderStyle}" />
+                <TextBlock Text="Interactive historical series with mouse-wheel zoom, click-drag pan, crosshair tooltip, and EnergyGapRecord bands."
+                           Style="{StaticResource MutedBodyStyle}" Margin="0,3,0,0" />
+            </StackPanel>
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                <ComboBox SelectedIndex="{Binding SelectedPresetIndex}" Width="115" Margin="0,0,6,0">
+                    <ComboBoxItem Content="1 Hour" />
+                    <ComboBoxItem Content="24 Hours" />
+                    <ComboBoxItem Content="7 Days" />
+                    <ComboBoxItem Content="30 Days" />
+                    <ComboBoxItem Content="1 Year" />
+                    <ComboBoxItem Content="Custom" />
+                </ComboBox>
+                <DatePicker SelectedDate="{Binding CustomFromDate}" Margin="0,0,6,0" />
+                <DatePicker SelectedDate="{Binding CustomToDate}" Margin="0,0,6,0" />
+                <ComboBox ItemsSource="{Binding Resolutions}" SelectedItem="{Binding SelectedResolution}" Width="95" Margin="0,0,6,0" />
+                <Button Content="{DynamicResource Common.Refresh}" Style="{StaticResource AccentButtonStyle}" Command="{Binding LoadTimelineCommand}" />
+            </StackPanel>
+        </DockPanel>
+
+        <UniformGrid Grid.Row="1" Columns="4" Margin="0,0,0,12">
+            <Border Style="{StaticResource GlassCardStyle}" Margin="0,0,6,0">
+                <StackPanel>
+                    <TextBlock Text="Total Energy" Style="{StaticResource KpiLabelStyle}" />
+                    <TextBlock Text="{Binding TotalEnergyKwh, StringFormat='{}{0:F4} kWh'}" Style="{StaticResource KpiValueStyle}" Foreground="{DynamicResource AccentEmeraldBrush}" />
+                </StackPanel>
+            </Border>
+            <Border Style="{StaticResource GlassCardStyle}" Margin="4,0,4,0">
+                <StackPanel>
+                    <TextBlock Text="Average Power" Style="{StaticResource KpiLabelStyle}" />
+                    <TextBlock Text="{Binding AvgWatts, StringFormat='{}{0:F1} W'}" Style="{StaticResource KpiValueStyle}" />
+                </StackPanel>
+            </Border>
+            <Border Style="{StaticResource GlassCardStyle}" Margin="4,0,4,0">
+                <StackPanel>
+                    <TextBlock Text="Peak Power" Style="{StaticResource KpiLabelStyle}" />
+                    <TextBlock Text="{Binding PeakWatts, StringFormat='{}{0:F1} W'}" Style="{StaticResource KpiValueStyle}" Foreground="{DynamicResource WarningBrush}" />
+                </StackPanel>
+            </Border>
+            <Border Style="{StaticResource GlassCardStyle}" Margin="6,0,0,0">
+                <StackPanel>
+                    <TextBlock Text="Estimated Cost" Style="{StaticResource KpiLabelStyle}" />
+                    <TextBlock Text="{Binding EstimatedCostVnd, StringFormat='{}{0:N0} VNĐ'}" Style="{StaticResource KpiValueStyle}" Foreground="{DynamicResource AccentTealBrush}" />
+                </StackPanel>
+            </Border>
+        </UniformGrid>
+
+        <Border Grid.Row="2" Style="{StaticResource GlassCardStyle}" Margin="0,0,0,12">
+            <controls:InteractivePowerChart Buckets="{Binding Buckets}"
+                                            Gaps="{Binding Gaps}"
+                                            IsDarkTheme="{Binding IsDarkTheme}"
+                                            MinHeight="250" />
+        </Border>
+
+        <Border Grid.Row="3" Style="{StaticResource GlassCardStyle}">
+            <StackPanel>
+                <TextBlock Text="Recorded Telemetry Gaps (Sleep / Shutdown / Crash / Disconnect)" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,6" />
+                <DataGrid ItemsSource="{Binding GapList}" MaxHeight="135">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="Start (UTC)" Binding="{Binding StartUtc, StringFormat=yyyy-MM-dd HH:mm:ss}" Width="155" />
+                        <DataGridTextColumn Header="End (UTC)" Binding="{Binding EndUtc, StringFormat=yyyy-MM-dd HH:mm:ss}" Width="155" />
+                        <DataGridTextColumn Header="Reason" Binding="{Binding Reason}" Width="150" />
+                        <DataGridTextColumn Header="Note" Binding="{Binding Note}" Width="*" />
+                    </DataGrid.Columns>
+                </DataGrid>
+            </StackPanel>
+        </Border>
+    </Grid>
+</UserControl>

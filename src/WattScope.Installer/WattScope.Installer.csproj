@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <RootNamespace>WattScope.Installer</RootNamespace>
+    <AssemblyName>WattScopeSetup</AssemblyName>
+    <StartupObject>WattScope.Installer.Program</StartupObject>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\WattScope.Core\WattScope.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="Exists('$(MSBuildProjectDirectory)\payload.zip')">
+    <EmbeddedResource Include="payload.zip" LogicalName="WattScope.Installer.payload.zip" />
+  </ItemGroup>
+</Project>

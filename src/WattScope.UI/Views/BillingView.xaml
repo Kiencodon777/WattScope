@@ -1,0 +1,113 @@
+<UserControl x:Class="WattScope.UI.Views.BillingView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="0,0,6,16">
+            <TextBlock Text="{DynamicResource Nav.Billing}" Style="{StaticResource PageHeaderStyle}" />
+            <TextBlock Text="{Binding CyclePeriodText}" Style="{StaticResource MutedBodyStyle}" Margin="0,3,0,12" />
+
+            <!-- Billing Settings Controls -->
+            <Border Style="{StaticResource GlassCardStyle}" Margin="0,0,0,12">
+                <StackPanel>
+                    <UniformGrid Columns="4" Margin="0,0,0,10">
+                        <StackPanel Margin="0,0,8,0">
+                            <TextBlock Text="Calculation Mode" Style="{StaticResource KpiLabelStyle}" />
+                            <ComboBox ItemsSource="{Binding BillingModes}" SelectedItem="{Binding SelectedBillingMode}" Margin="0,3,0,0" />
+                        </StackPanel>
+                        <StackPanel Margin="4,0,4,0">
+                            <TextBlock Text="Household Base (kWh)" Style="{StaticResource KpiLabelStyle}" />
+                            <TextBox Text="{Binding BaseHouseholdMonthlyKwh, UpdateSourceTrigger=PropertyChanged}" Margin="0,3,0,0" />
+                        </StackPanel>
+                        <StackPanel Margin="4,0,4,0">
+                            <TextBlock Text="Fixed Rate (đ/kWh)" Style="{StaticResource KpiLabelStyle}" />
+                            <TextBox Text="{Binding FixedRateVnd, UpdateSourceTrigger=PropertyChanged}" Margin="0,3,0,0" />
+                        </StackPanel>
+                        <StackPanel Margin="8,0,0,0">
+                            <TextBlock Text="Cycle Start Day (1..28)" Style="{StaticResource KpiLabelStyle}" />
+                            <TextBox Text="{Binding BillingCycleStartDay, UpdateSourceTrigger=PropertyChanged}" Margin="0,3,0,0" />
+                        </StackPanel>
+                    </UniformGrid>
+                    <DockPanel>
+                        <CheckBox Content="Include VAT (8% EVN)" IsChecked="{Binding IncludeVat}" />
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right">
+                            <Button Content="Preview / Recalculate" Style="{StaticResource GlassButtonStyle}" Command="{Binding RecalculateCommand}" Margin="0,0,8,0" />
+                            <Button Content="{DynamicResource Common.Save}" Style="{StaticResource AccentButtonStyle}" Command="{Binding SaveBillingSettingsCommand}" />
+                        </StackPanel>
+                    </DockPanel>
+                    <TextBlock Text="{Binding SaveStatus}" Foreground="{DynamicResource AccentEmeraldBrush}" Margin="0,6,0,0" FontSize="12" />
+                </StackPanel>
+            </Border>
+
+            <!-- Totals & Benchmarks -->
+            <UniformGrid Columns="4" Margin="0,0,0,12">
+                <Border Style="{StaticResource GlassCardStyle}" Margin="0,0,6,0">
+                    <StackPanel>
+                        <TextBlock Text="PC Cycle Energy" Style="{StaticResource KpiLabelStyle}" />
+                        <TextBlock Text="{Binding TotalPcKwh, StringFormat='{}{0:F4} kWh'}" Style="{StaticResource KpiValueStyle}" />
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource GlassCardStyle}" Margin="4,0,4,0">
+                    <StackPanel>
+                        <TextBlock Text="Ex-VAT / VAT" Style="{StaticResource KpiLabelStyle}" />
+                        <TextBlock Text="{Binding CostExVatVnd, StringFormat='{}{0:N0} VNĐ'}" FontSize="18" FontWeight="Bold" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,4,0,0" />
+                        <TextBlock Text="{Binding VatVnd, StringFormat='VAT: {0:N0} VNĐ'}" Style="{StaticResource MutedBodyStyle}" />
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource GlassCardStyle}" Margin="4,0,4,0">
+                    <StackPanel>
+                        <TextBlock Text="Total Inc-VAT" Style="{StaticResource KpiLabelStyle}" />
+                        <TextBlock Text="{Binding TotalIncVatVnd, StringFormat='{}{0:N0} VNĐ'}" Style="{StaticResource KpiValueStyle}" Foreground="{DynamicResource AccentEmeraldBrush}" />
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource GlassCardStyle}" Margin="6,0,0,0">
+                    <StackPanel>
+                        <TextBlock Text="Mode Comparison" Style="{StaticResource KpiLabelStyle}" />
+                        <TextBlock Text="{Binding EvnComparisonVnd, StringFormat='EVN: {0:N0} đ'}" Style="{StaticResource MutedBodyStyle}" />
+                        <TextBlock Text="{Binding HouseholdComparisonVnd, StringFormat='Household: {0:N0} đ'}" Style="{StaticResource MutedBodyStyle}" />
+                        <TextBlock Text="{Binding FixedComparisonVnd, StringFormat='Fixed: {0:N0} đ'}" Style="{StaticResource MutedBodyStyle}" />
+                    </StackPanel>
+                </Border>
+            </UniformGrid>
+
+            <!-- Tier Breakdown & Daily Reconciliation -->
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="12" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Border Style="{StaticResource GlassCardStyle}">
+                    <StackPanel>
+                        <TextBlock Text="EVN 5-Tier Breakdown" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,8" />
+                        <DataGrid ItemsSource="{Binding TierLines}" MaxHeight="260">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="Tier" Binding="{Binding TierNumber}" Width="48" />
+                                <DataGridTextColumn Header="From" Binding="{Binding FromKwhInclusive, StringFormat=N0}" Width="60" />
+                                <DataGridTextColumn Header="To" Binding="{Binding ToKwhExclusive, StringFormat=N0}" Width="60" />
+                                <DataGridTextColumn Header="kWh" Binding="{Binding KwhInTier, StringFormat=F3}" Width="75" />
+                                <DataGridTextColumn Header="Rate" Binding="{Binding UnitPriceExVatVnd, StringFormat=N0}" Width="75" />
+                                <DataGridTextColumn Header="Ex-VAT (đ)" Binding="{Binding CostExVatVnd, StringFormat=N0}" Width="*" />
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </StackPanel>
+                </Border>
+
+                <Border Grid.Column="2" Style="{StaticResource GlassCardStyle}">
+                    <StackPanel>
+                        <TextBlock Text="Daily Cost Reconciliation" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,4" />
+                        <TextBlock Text="{Binding ReconciliationNote}" Style="{StaticResource MutedBodyStyle}" Margin="0,0,0,8" />
+                        <DataGrid ItemsSource="{Binding DailyAttributions}" MaxHeight="240">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="Date" Binding="{Binding Date}" Width="95" />
+                                <DataGridTextColumn Header="kWh" Binding="{Binding PcEnergyKwh, StringFormat=F4}" Width="80" />
+                                <DataGridTextColumn Header="Ex-VAT" Binding="{Binding CostExVatVnd, StringFormat=N0}" Width="85" />
+                                <DataGridTextColumn Header="VAT" Binding="{Binding VatVnd, StringFormat=N0}" Width="70" />
+                                <DataGridTextColumn Header="Total (VNĐ)" Binding="{Binding CostIncVatVnd, StringFormat=N0}" Width="*" />
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </StackPanel>
+                </Border>
+            </Grid>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

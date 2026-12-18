@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <RootNamespace>WattScope.Notifications</RootNamespace>
+    <AssemblyName>WattScope.Notifications</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\WattScope.Core\WattScope.Core.csproj" />
+  </ItemGroup>
+</Project>

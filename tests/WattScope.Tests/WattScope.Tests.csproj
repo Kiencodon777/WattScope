@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <RootNamespace>WattScope.Tests</RootNamespace>
+    <AssemblyName>WattScope.Tests</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2">
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\WattScope.Core\WattScope.Core.csproj" />
+    <ProjectReference Include="..\..\src\WattScope.Hardware\WattScope.Hardware.csproj" />
+    <ProjectReference Include="..\..\src\WattScope.Telemetry\WattScope.Telemetry.csproj" />
+    <ProjectReference Include="..\..\src\WattScope.PowerEstimator\WattScope.PowerEstimator.csproj" />
+    <ProjectReference Include="..\..\src\WattScope.EnergyEngine\WattScope.EnergyEngine.csproj" />
+    <ProjectReference Include="..\..\src\WattScope.BillingEngine\WattScope.BillingEngine.csproj" />
+    <ProjectReference Include="..\..\src\WattScope.TariffUpdater\WattScope.TariffUpdater.csproj" />
+    <ProjectReference Include="..\..\src\WattScope.Database\WattScope.Database.csproj" />
+    <ProjectReference Include="..\..\src\WattScope.SmartMeter\WattScope.SmartMeter.csproj" />
+    <ProjectReference Include="..\..\src\WattScope.Analytics\WattScope.Analytics.csproj" />
+    <ProjectReference Include="..\..\src\WattScope.Calibration\WattScope.Calibration.csproj" />
+    <ProjectReference Include="..\..\src\WattScope.Notifications\WattScope.Notifications.csproj" />
+    <ProjectReference Include="..\..\src\WattScope.BackgroundService\WattScope.BackgroundService.csproj" />
+    <ProjectReference Include="..\..\src\WattScope.UI\WattScope.UI.csproj" />
+  </ItemGroup>
+</Project>

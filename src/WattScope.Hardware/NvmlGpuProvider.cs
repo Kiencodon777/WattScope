@@ -1,0 +1,771 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+using WattScope.Core.Enums;
+using WattScope.Core.Interfaces;
+using WattScope.Core.Models;
+
+namespace WattScope.Hardware;
+
+/// <summary>
+/// NVIDIA GPU telemetry via runtime-loaded nvml.dll (zero bundled proprietary DLLs).
+/// Performs passive D3/GPU-Engine pre-checks before querying NVML so sleeping secondary dGPUs
+/// are never woken. Handles NVML_ERROR_NOT_SUPPORTED (e.g. GTX 1050 Ti) via bounded estimation
+/// and NVML_ERROR_GPU_IS_LOST via exponential backoff TDR re-initialization.
+/// </summary>
+public sealed class NvmlGpuProvider : IHardwareSensorProvider, IDisposable
+{
+    private const int NvmlSuccess = 0;
+    private const int NvmlErrorNotSupported = 3;
+    private const int NvmlErrorGpuIsLost = 15;
+    private const int NvmlErrorResetRequired = 16;
+
+    private const int NvmlClockGraphics = 0;
+    private const int NvmlClockMem = 2;
+    private const int NvmlTempGpu = 0;
+
+    private readonly object _sync = new();
+    private IntPtr _nvmlHandle;
+    private bool _nvmlInitialized;
+    private bool _dllAvailable;
+    private IReadOnlyList<GpuAdapterInfo> _nvidiaAdapters = Array.Empty<GpuAdapterInfo>();
+
+    private DateTimeOffset _tdrBackoffUntilUtc = DateTimeOffset.MinValue;
+    private int _tdrFailureCount;
+
+    private NvmlInitV2Delegate? _nvmlInitV2;
+    private NvmlShutdownDelegate? _nvmlShutdown;
+    private NvmlDeviceGetCountV2Delegate? _nvmlDeviceGetCountV2;
+    private NvmlDeviceGetHandleByIndexV2Delegate? _nvmlDeviceGetHandleByIndexV2;
+    private NvmlDeviceGetNameDelegate? _nvmlDeviceGetName;
+    private NvmlDeviceGetPowerUsageDelegate? _nvmlDeviceGetPowerUsage;
+    private NvmlDeviceGetEnforcedPowerLimitDelegate? _nvmlDeviceGetEnforcedPowerLimit;
+    private NvmlDeviceGetPowerManagementLimitDelegate? _nvmlDeviceGetPowerManagementLimit;
+    private NvmlDeviceGetUtilizationRatesDelegate? _nvmlDeviceGetUtilizationRates;
+    private NvmlDeviceGetClockInfoDelegate? _nvmlDeviceGetClockInfo;
+    private NvmlDeviceGetMaxClockInfoDelegate? _nvmlDeviceGetMaxClockInfo;
+    private NvmlDeviceGetTemperatureDelegate? _nvmlDeviceGetTemperature;
+    private NvmlDeviceGetFanSpeedDelegate? _nvmlDeviceGetFanSpeed;
+    private NvmlDeviceGetPciInfoV3Delegate? _nvmlDeviceGetPciInfoV3;
+
+    public string Name => "NvmlGpuProvider";
+    public int Priority => 95;
+
+    public Task InitializeAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_sync)
+        {
+            RefreshAdapters();
+            EnsureNvmlLoadedAndInitialized(allowDuringBackoff: true);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    public Task HandleTopologyChangeAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_sync)
+        {
+            RefreshAdapters();
+            ShutdownNvmlInternal();
+            _tdrFailureCount = 0;
+            _tdrBackoffUntilUtc = DateTimeOffset.MinValue;
+            EnsureNvmlLoadedAndInitialized(allowDuringBackoff: true);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    public async Task<IReadOnlyList<SensorCapabilityEntry>> DiscoverCapabilitiesAsync(CancellationToken cancellationToken = default)
+    {
+        var samples = await PollAsync(cancellationToken).ConfigureAwait(false);
+        var capabilities = new List<SensorCapabilityEntry>(samples.Count);
+
+        foreach (var sample in samples)
+        {
+            var availability = sample.Status switch
+            {
+                SensorStatus.Ok => sample.MeasurementType == MeasurementType.Estimated
+                    ? SensorAvailability.EstimatedOnly
+                    : SensorAvailability.Available,
+                SensorStatus.Sleeping => SensorAvailability.Sleeping,
+                SensorStatus.Unsupported => SensorAvailability.Unsupported,
+                SensorStatus.RequiresAdmin => SensorAvailability.RequiresAdmin,
+                _ => SensorAvailability.Error
+            };
+
+            capabilities.Add(new SensorCapabilityEntry(
+                Name,
+                sample.DeviceId,
+                sample.SensorName,
+                sample.Category,
+                sample.MeasurementScope,
+                availability,
+                sample.DiagnosticDetail ?? "NVIDIA NVML GPU telemetry"));
+        }
+
+        return capabilities;
+    }
+
+    public Task<IReadOnlyList<TelemetrySample>> PollAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var now = DateTimeOffset.UtcNow;
+        var ticks = Stopwatch.GetTimestamp();
+        var results = new List<TelemetrySample>();
+
+        var gpuEngineUtils = GpuEngineCounterReader.SampleUtilizationByLuid();
+
+        lock (_sync)
+        {
+            if (_nvidiaAdapters.Count == 0)
+            {
+                RefreshAdapters();
+            }
+
+            if (_nvidiaAdapters.Count == 0)
+            {
+                return Task.FromResult<IReadOnlyList<TelemetrySample>>(results);
+            }
+
+            // Passive D3 check BEFORE touching NVML so sleeping secondary NVIDIA GPUs stay asleep.
+            var activeAdapters = new List<(GpuAdapterInfo Adapter, double? EngineUtil)>();
+            foreach (var adapter in _nvidiaAdapters)
+            {
+                double? engineUtil = gpuEngineUtils.TryGetValue(adapter.Luid, out double u) ? u : null;
+                if (PassivePowerStateProbe.IsGpuSleepingPassive(adapter.PnpDeviceId, engineUtil, adapter.IsPrimaryDisplay))
+                {
+                    results.Add(new TelemetrySample
+                    {
+                        DeviceId = BuildDeviceId(adapter),
+                        ComponentId = BuildDeviceId(adapter),
+                        SensorId = $"{BuildDeviceId(adapter)}:nvml:board_power",
+                        SensorName = $"{adapter.Name} (GPU Board)",
+                        Provider = Name,
+                        Category = ComponentCategory.GpuBoard,
+                        TimestampUtc = now,
+                        MonotonicTicks = ticks,
+                        PowerWatts = null,
+                        MeasurementScope = MeasurementScope.GpuBoard,
+                        MeasurementType = MeasurementType.Unavailable,
+                        Confidence = ConfidenceInfo.None("GPU is in D3 suspended power state"),
+                        SampleAge = TimeSpan.Zero,
+                        Status = SensorStatus.Sleeping,
+                        DiagnosticDetail = "Passive SetupAPI DEVPKEY_Device_PowerData indicates D3; skipped NVML query to avoid waking GPU"
+                    });
+                }
+                else
+                {
+                    activeAdapters.Add((adapter, engineUtil));
+                }
+            }
+
+            if (activeAdapters.Count == 0)
+            {
+                return Task.FromResult<IReadOnlyList<TelemetrySample>>(results);
+            }
+
+            // Check TDR backoff window
+            if (now < _tdrBackoffUntilUtc)
+            {
+                foreach (var (adapter, _) in activeAdapters)
+                {
+                    results.Add(new TelemetrySample
+                    {
+                        DeviceId = BuildDeviceId(adapter),
+                        ComponentId = BuildDeviceId(adapter),
+                        SensorId = $"{BuildDeviceId(adapter)}:nvml:board_power",
+                        SensorName = $"{adapter.Name} (GPU Board)",
+                        Provider = Name,
+                        Category = ComponentCategory.GpuBoard,
+                        TimestampUtc = now,
+                        MonotonicTicks = ticks,
+                        PowerWatts = null,
+                        MeasurementScope = MeasurementScope.GpuBoard,
+                        MeasurementType = MeasurementType.Unavailable,
+                        Confidence = ConfidenceInfo.None("NVML TDR recovery backoff active"),
+                        SampleAge = TimeSpan.Zero,
+                        Status = SensorStatus.Disconnected,
+                        DiagnosticDetail = $"NVML TDR recovery backoff active until {_tdrBackoffUntilUtc:O}"
+                    });
+                }
+
+                return Task.FromResult<IReadOnlyList<TelemetrySample>>(results);
+            }
+
+            if (!_nvmlInitialized)
+            {
+                EnsureNvmlLoadedAndInitialized(allowDuringBackoff: false);
+            }
+
+            if (!_dllAvailable || !_nvmlInitialized || _nvmlDeviceGetCountV2 is null || _nvmlDeviceGetHandleByIndexV2 is null)
+            {
+                foreach (var (adapter, engineUtil) in activeAdapters)
+                {
+                    results.Add(BuildFallbackEngineOnlySample(adapter, engineUtil, now, ticks,
+                        _dllAvailable ? "NVML initialization failed or GPU lost" : "nvml.dll not found on system"));
+                }
+
+                return Task.FromResult<IReadOnlyList<TelemetrySample>>(results);
+            }
+
+            int countRc = _nvmlDeviceGetCountV2(out uint deviceCount);
+            if (IsTdrError(countRc))
+            {
+                TriggerTdrBackoff(now);
+                foreach (var (adapter, _) in activeAdapters)
+                {
+                    results.Add(BuildDisconnectedSample(adapter, now, ticks, $"nvmlDeviceGetCount_v2 returned TDR error ({countRc})"));
+                }
+
+                return Task.FromResult<IReadOnlyList<TelemetrySample>>(results);
+            }
+
+            if (countRc != NvmlSuccess || deviceCount == 0)
+            {
+                foreach (var (adapter, engineUtil) in activeAdapters)
+                {
+                    results.Add(BuildFallbackEngineOnlySample(adapter, engineUtil, now, ticks, $"nvmlDeviceGetCount_v2 rc={countRc}, count={deviceCount}"));
+                }
+
+                return Task.FromResult<IReadOnlyList<TelemetrySample>>(results);
+            }
+
+            // Query active NVML handles and match against active adapters
+            var nvmlHandles = new List<(uint Index, IntPtr Handle, string Name, uint PciDeviceId)>();
+            for (uint i = 0; i < deviceCount; i++)
+            {
+                int hRc = _nvmlDeviceGetHandleByIndexV2(i, out IntPtr devHandle);
+                if (IsTdrError(hRc))
+                {
+                    TriggerTdrBackoff(now);
+                    foreach (var (adapter, _) in activeAdapters)
+                    {
+                        results.Add(BuildDisconnectedSample(adapter, now, ticks, $"nvmlDeviceGetHandleByIndex_v2 returned TDR error ({hRc})"));
+                    }
+                    return Task.FromResult<IReadOnlyList<TelemetrySample>>(results);
+                }
+
+                if (hRc != NvmlSuccess || devHandle == IntPtr.Zero)
+                {
+                    continue;
+                }
+
+                string devName = ReadNvmlName(devHandle);
+                uint pciDev = ReadNvmlPciDeviceId(devHandle);
+                nvmlHandles.Add((i, devHandle, devName, pciDev));
+            }
+
+            foreach (var (adapter, engineUtil) in activeAdapters)
+            {
+                var matched = MatchNvmlHandle(adapter, nvmlHandles);
+                if (matched.Handle == IntPtr.Zero)
+                {
+                    results.Add(BuildFallbackEngineOnlySample(adapter, engineUtil, now, ticks, "No matching NVML device handle found"));
+                    continue;
+                }
+
+                var sample = PollSingleNvmlDevice(adapter, matched.Handle, engineUtil, now, ticks, out bool tdrTriggered);
+                results.Add(sample);
+                if (tdrTriggered)
+                {
+                    TriggerTdrBackoff(now);
+                    break;
+                }
+            }
+        }
+
+        return Task.FromResult<IReadOnlyList<TelemetrySample>>(results);
+    }
+
+    private TelemetrySample PollSingleNvmlDevice(
+        GpuAdapterInfo adapter,
+        IntPtr devHandle,
+        double? engineUtilPercent,
+        DateTimeOffset now,
+        long ticks,
+        out bool tdrTriggered)
+    {
+        tdrTriggered = false;
+        string deviceId = BuildDeviceId(adapter);
+
+        var metrics = new Dictionary<string, double>(StringComparer.Ordinal);
+        if (engineUtilPercent.HasValue)
+        {
+            metrics["windows_gpu_engine_pct"] = engineUtilPercent.Value;
+        }
+
+        // Gather clocks, utilization, temperature, fan, enforced power limit
+        double? utilGpuPct = engineUtilPercent;
+        if (_nvmlDeviceGetUtilizationRates is not null &&
+            _nvmlDeviceGetUtilizationRates(devHandle, out NvmlUtilization util) == NvmlSuccess)
+        {
+            utilGpuPct = util.Gpu;
+            metrics["gpu_utilization_pct"] = util.Gpu;
+            metrics["memory_utilization_pct"] = util.Memory;
+        }
+        else if (engineUtilPercent.HasValue)
+        {
+            metrics["gpu_utilization_pct"] = engineUtilPercent.Value;
+        }
+
+        double? coreClockMhz = null;
+        if (_nvmlDeviceGetClockInfo is not null &&
+            _nvmlDeviceGetClockInfo(devHandle, NvmlClockGraphics, out uint gfxClock) == NvmlSuccess)
+        {
+            coreClockMhz = gfxClock;
+            metrics["core_clock_mhz"] = gfxClock;
+        }
+
+        double? maxBoostMhz = null;
+        if (_nvmlDeviceGetMaxClockInfo is not null &&
+            _nvmlDeviceGetMaxClockInfo(devHandle, NvmlClockGraphics, out uint maxGfxClock) == NvmlSuccess &&
+            maxGfxClock > 0)
+        {
+            maxBoostMhz = maxGfxClock;
+            metrics["max_boost_clock_mhz"] = maxGfxClock;
+        }
+
+        if (_nvmlDeviceGetClockInfo is not null &&
+            _nvmlDeviceGetClockInfo(devHandle, NvmlClockMem, out uint memClock) == NvmlSuccess)
+        {
+            metrics["memory_clock_mhz"] = memClock;
+        }
+
+        double clockRatio = 0.25;
+        if (coreClockMhz.HasValue && maxBoostMhz.HasValue && maxBoostMhz.Value > 0)
+        {
+            clockRatio = Math.Clamp(coreClockMhz.Value / maxBoostMhz.Value, 0.0, 1.0);
+        }
+        metrics["clock_ratio"] = clockRatio;
+
+        if (_nvmlDeviceGetTemperature is not null &&
+            _nvmlDeviceGetTemperature(devHandle, NvmlTempGpu, out uint tempC) == NvmlSuccess)
+        {
+            metrics["temperature_c"] = tempC;
+        }
+
+        if (_nvmlDeviceGetFanSpeed is not null &&
+            _nvmlDeviceGetFanSpeed(devHandle, out uint fanPct) == NvmlSuccess)
+        {
+            metrics["fan_speed_pct"] = fanPct;
+        }
+
+        double? enforcedLimitWatts = null;
+        if (_nvmlDeviceGetEnforcedPowerLimit is not null &&
+            _nvmlDeviceGetEnforcedPowerLimit(devHandle, out uint enforcedMw) == NvmlSuccess &&
+            enforcedMw > 0)
+        {
+            enforcedLimitWatts = enforcedMw / 1000.0;
+        }
+        else if (_nvmlDeviceGetPowerManagementLimit is not null &&
+                 _nvmlDeviceGetPowerManagementLimit(devHandle, out uint mgmtMw) == NvmlSuccess &&
+                 mgmtMw > 0)
+        {
+            enforcedLimitWatts = mgmtMw / 1000.0;
+        }
+
+        if (enforcedLimitWatts.HasValue)
+        {
+            metrics["enforced_power_limit_watts"] = enforcedLimitWatts.Value;
+        }
+
+        // Now query real board power usage (milliwatts)
+        uint powerMw = 0;
+        int powerRc = _nvmlDeviceGetPowerUsage is not null
+            ? _nvmlDeviceGetPowerUsage(devHandle, out powerMw)
+            : NvmlErrorNotSupported;
+
+        if (powerRc == NvmlSuccess)
+        {
+            double watts = powerMw / 1000.0;
+            metrics["nvml_power_supported"] = 1.0;
+
+            return new TelemetrySample
+            {
+                DeviceId = deviceId,
+                ComponentId = deviceId,
+                SensorId = $"{deviceId}:nvml:board_power",
+                SensorName = $"{adapter.Name} (GPU Board)",
+                Provider = Name,
+                Category = ComponentCategory.GpuBoard,
+                TimestampUtc = now,
+                MonotonicTicks = ticks,
+                PowerWatts = watts,
+                MeasurementScope = MeasurementScope.GpuBoard,
+                MeasurementType = MeasurementType.HardwareReported,
+                Confidence = ConfidenceInfo.High(3.0, "NVIDIA NVML direct board power shunt telemetry"),
+                SampleAge = TimeSpan.Zero,
+                Status = SensorStatus.Ok,
+                DiagnosticDetail = "nvmlDeviceGetPowerUsage returned direct hardware board power",
+                ExtraMetrics = metrics
+            };
+        }
+
+        if (IsTdrError(powerRc))
+        {
+            tdrTriggered = true;
+            return BuildDisconnectedSample(adapter, now, ticks, $"nvmlDeviceGetPowerUsage returned TDR error ({powerRc})");
+        }
+
+        // NVML_ERROR_NOT_SUPPORTED (e.g., GTX 1050 Ti bus-powered cards lacking onboard shunt)
+        metrics["nvml_power_supported"] = 0.0;
+
+        if (powerRc == NvmlErrorNotSupported && enforcedLimitWatts.HasValue && utilGpuPct.HasValue)
+        {
+            double pLimit = enforcedLimitWatts.Value;
+            double pIdle = Math.Clamp(pLimit * 0.10, 4.0, 20.0);
+            double uGpu = Math.Clamp(utilGpuPct.Value / 100.0, 0.0, 1.0);
+            double pEst = pIdle + (pLimit - pIdle) * (0.65 * uGpu + 0.35 * clockRatio);
+
+            metrics["idle_baseline_watts"] = pIdle;
+            metrics["estimated_board_watts"] = pEst;
+
+            return new TelemetrySample
+            {
+                DeviceId = deviceId,
+                ComponentId = deviceId,
+                SensorId = $"{deviceId}:nvml:board_power",
+                SensorName = $"{adapter.Name} (GPU Board Estimated)",
+                Provider = Name,
+                Category = ComponentCategory.GpuBoard,
+                TimestampUtc = now,
+                MonotonicTicks = ticks,
+                PowerWatts = Math.Round(pEst, 2),
+                MeasurementScope = MeasurementScope.GpuBoard,
+                MeasurementType = MeasurementType.Estimated,
+                Confidence = ConfidenceInfo.Medium(
+                    20.0,
+                    $"NVML power shunt unsupported (NVML_ERROR_NOT_SUPPORTED); bounded model P_idle ({pIdle:F1} W) + utilization/clock scaling capped by EnforcedPowerLimit ({pLimit:F1} W), never raw TDP"),
+                SampleAge = TimeSpan.Zero,
+                Status = SensorStatus.Ok,
+                DiagnosticDetail = $"NVML_ERROR_NOT_SUPPORTED on power shunt; using bounded utilization/clock/power-limit model (P_est={pEst:F2} W, limit={pLimit:F1} W)",
+                ExtraMetrics = metrics
+            };
+        }
+
+        return new TelemetrySample
+        {
+            DeviceId = deviceId,
+            ComponentId = deviceId,
+            SensorId = $"{deviceId}:nvml:board_power",
+            SensorName = $"{adapter.Name} (GPU Board)",
+            Provider = Name,
+            Category = ComponentCategory.GpuBoard,
+            TimestampUtc = now,
+            MonotonicTicks = ticks,
+            PowerWatts = null,
+            MeasurementScope = MeasurementScope.GpuBoard,
+            MeasurementType = MeasurementType.Unavailable,
+            Confidence = ConfidenceInfo.None($"NVML power query returned rc={powerRc}"),
+            SampleAge = TimeSpan.Zero,
+            Status = powerRc == NvmlErrorNotSupported ? SensorStatus.Unsupported : SensorStatus.Faulted,
+            DiagnosticDetail = $"nvmlDeviceGetPowerUsage failed with code {powerRc}",
+            ExtraMetrics = metrics
+        };
+    }
+
+    private void RefreshAdapters()
+    {
+        var all = GpuEngineCounterReader.EnumerateAdapters();
+        _nvidiaAdapters = all.Where(a => a.VendorId == GpuEngineCounterReader.VendorNvidia).ToList();
+    }
+
+    private void EnsureNvmlLoadedAndInitialized(bool allowDuringBackoff)
+    {
+        if (!allowDuringBackoff && DateTimeOffset.UtcNow < _tdrBackoffUntilUtc)
+        {
+            return;
+        }
+
+        if (_nvmlHandle == IntPtr.Zero)
+        {
+            if (!TryLoadNvmlLibrary(out _nvmlHandle))
+            {
+                _dllAvailable = false;
+                return;
+            }
+
+            _dllAvailable = true;
+            BindDelegates(_nvmlHandle);
+        }
+
+        if (_nvmlInitV2 is not null && !_nvmlInitialized)
+        {
+            int rc = _nvmlInitV2();
+            if (rc == NvmlSuccess)
+            {
+                _nvmlInitialized = true;
+                _tdrFailureCount = 0;
+            }
+            else if (IsTdrError(rc))
+            {
+                TriggerTdrBackoff(DateTimeOffset.UtcNow);
+            }
+        }
+    }
+
+    private static bool TryLoadNvmlLibrary(out IntPtr handle)
+    {
+        if (NativeLibrary.TryLoad("nvml.dll", out handle))
+        {
+            return true;
+        }
+
+        string nvsmiPath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            "NVIDIA Corporation",
+            "NVSMI",
+            "nvml.dll");
+
+        return File.Exists(nvsmiPath) && NativeLibrary.TryLoad(nvsmiPath, out handle);
+    }
+
+    private void BindDelegates(IntPtr handle)
+    {
+        _nvmlInitV2 = GetOptionalDelegate<NvmlInitV2Delegate>(handle, "nvmlInit_v2");
+        _nvmlShutdown = GetOptionalDelegate<NvmlShutdownDelegate>(handle, "nvmlShutdown");
+        _nvmlDeviceGetCountV2 = GetOptionalDelegate<NvmlDeviceGetCountV2Delegate>(handle, "nvmlDeviceGetCount_v2");
+        _nvmlDeviceGetHandleByIndexV2 = GetOptionalDelegate<NvmlDeviceGetHandleByIndexV2Delegate>(handle, "nvmlDeviceGetHandleByIndex_v2");
+        _nvmlDeviceGetName = GetOptionalDelegate<NvmlDeviceGetNameDelegate>(handle, "nvmlDeviceGetName");
+        _nvmlDeviceGetPowerUsage = GetOptionalDelegate<NvmlDeviceGetPowerUsageDelegate>(handle, "nvmlDeviceGetPowerUsage");
+        _nvmlDeviceGetEnforcedPowerLimit = GetOptionalDelegate<NvmlDeviceGetEnforcedPowerLimitDelegate>(handle, "nvmlDeviceGetEnforcedPowerLimit");
+        _nvmlDeviceGetPowerManagementLimit = GetOptionalDelegate<NvmlDeviceGetPowerManagementLimitDelegate>(handle, "nvmlDeviceGetPowerManagementLimit");
+        _nvmlDeviceGetUtilizationRates = GetOptionalDelegate<NvmlDeviceGetUtilizationRatesDelegate>(handle, "nvmlDeviceGetUtilizationRates");
+        _nvmlDeviceGetClockInfo = GetOptionalDelegate<NvmlDeviceGetClockInfoDelegate>(handle, "nvmlDeviceGetClockInfo");
+        _nvmlDeviceGetMaxClockInfo = GetOptionalDelegate<NvmlDeviceGetMaxClockInfoDelegate>(handle, "nvmlDeviceGetMaxClockInfo");
+        _nvmlDeviceGetTemperature = GetOptionalDelegate<NvmlDeviceGetTemperatureDelegate>(handle, "nvmlDeviceGetTemperature");
+        _nvmlDeviceGetFanSpeed = GetOptionalDelegate<NvmlDeviceGetFanSpeedDelegate>(handle, "nvmlDeviceGetFanSpeed");
+        _nvmlDeviceGetPciInfoV3 = GetOptionalDelegate<NvmlDeviceGetPciInfoV3Delegate>(handle, "nvmlDeviceGetPciInfo_v3");
+    }
+
+    private static T? GetOptionalDelegate<T>(IntPtr module, string exportName) where T : Delegate
+    {
+        return NativeLibrary.TryGetExport(module, exportName, out IntPtr addr)
+            ? Marshal.GetDelegateForFunctionPointer<T>(addr)
+            : null;
+    }
+
+    private string ReadNvmlName(IntPtr devHandle)
+    {
+        if (_nvmlDeviceGetName is null)
+        {
+            return string.Empty;
+        }
+
+        byte[] buf = new byte[96];
+        if (_nvmlDeviceGetName(devHandle, buf, (uint)buf.Length) == NvmlSuccess)
+        {
+            int zero = Array.IndexOf(buf, (byte)0);
+            int len = zero >= 0 ? zero : buf.Length;
+            return Encoding.ASCII.GetString(buf, 0, len).Trim();
+        }
+
+        return string.Empty;
+    }
+
+    private uint ReadNvmlPciDeviceId(IntPtr devHandle)
+    {
+        if (_nvmlDeviceGetPciInfoV3 is null)
+        {
+            return 0;
+        }
+
+        if (_nvmlDeviceGetPciInfoV3(devHandle, out NvmlPciInfo pci) == NvmlSuccess)
+        {
+            // Upper 16 bits of pciDeviceId are PCI Device ID; lower 16 bits are PCI Vendor ID.
+            return (pci.PciDeviceId >> 16) & 0xFFFF;
+        }
+
+        return 0;
+    }
+
+    private static (uint Index, IntPtr Handle, string Name, uint PciDeviceId) MatchNvmlHandle(
+        GpuAdapterInfo adapter,
+        List<(uint Index, IntPtr Handle, string Name, uint PciDeviceId)> handles)
+    {
+        foreach (var h in handles)
+        {
+            if (h.PciDeviceId != 0 && h.PciDeviceId == adapter.DeviceId)
+            {
+                return h;
+            }
+        }
+
+        foreach (var h in handles)
+        {
+            if (!string.IsNullOrWhiteSpace(h.Name) &&
+                (adapter.Name.Contains(h.Name, StringComparison.OrdinalIgnoreCase) ||
+                 h.Name.Contains(adapter.Name, StringComparison.OrdinalIgnoreCase)))
+            {
+                return h;
+            }
+        }
+
+        return handles.Count == 1 ? handles[0] : default;
+    }
+
+    private static bool IsTdrError(int rc) => rc == NvmlErrorGpuIsLost || rc == NvmlErrorResetRequired;
+
+    private void TriggerTdrBackoff(DateTimeOffset now)
+    {
+        ShutdownNvmlInternal();
+        _tdrFailureCount = Math.Min(_tdrFailureCount + 1, 5);
+        int delaySeconds = Math.Min(30, 1 << _tdrFailureCount); // 2, 4, 8, 16, 30s
+        _tdrBackoffUntilUtc = now.AddSeconds(delaySeconds);
+    }
+
+    private void ShutdownNvmlInternal()
+    {
+        if (_nvmlInitialized && _nvmlShutdown is not null)
+        {
+            try
+            {
+                _nvmlShutdown();
+            }
+            catch
+            {
+                // Ignore native shutdown errors during TDR cleanup.
+            }
+        }
+        _nvmlInitialized = false;
+    }
+
+    private TelemetrySample BuildDisconnectedSample(GpuAdapterInfo adapter, DateTimeOffset now, long ticks, string detail)
+    {
+        string deviceId = BuildDeviceId(adapter);
+        return new TelemetrySample
+        {
+            DeviceId = deviceId,
+            ComponentId = deviceId,
+            SensorId = $"{deviceId}:nvml:board_power",
+            SensorName = $"{adapter.Name} (GPU Board)",
+            Provider = Name,
+            Category = ComponentCategory.GpuBoard,
+            TimestampUtc = now,
+            MonotonicTicks = ticks,
+            PowerWatts = null,
+            MeasurementScope = MeasurementScope.GpuBoard,
+            MeasurementType = MeasurementType.Unavailable,
+            Confidence = ConfidenceInfo.None("GPU lost / TDR reset in progress"),
+            SampleAge = TimeSpan.Zero,
+            Status = SensorStatus.Disconnected,
+            DiagnosticDetail = detail
+        };
+    }
+
+    private TelemetrySample BuildFallbackEngineOnlySample(
+        GpuAdapterInfo adapter,
+        double? engineUtilPercent,
+        DateTimeOffset now,
+        long ticks,
+        string reason)
+    {
+        string deviceId = BuildDeviceId(adapter);
+        var extra = engineUtilPercent.HasValue
+            ? new Dictionary<string, double> { ["gpu_utilization_pct"] = engineUtilPercent.Value }
+            : null;
+
+        return new TelemetrySample
+        {
+            DeviceId = deviceId,
+            ComponentId = deviceId,
+            SensorId = $"{deviceId}:nvml:board_power",
+            SensorName = $"{adapter.Name} (GPU Board)",
+            Provider = Name,
+            Category = ComponentCategory.GpuBoard,
+            TimestampUtc = now,
+            MonotonicTicks = ticks,
+            PowerWatts = null,
+            MeasurementScope = MeasurementScope.GpuBoard,
+            MeasurementType = MeasurementType.Unavailable,
+            Confidence = ConfidenceInfo.None(reason),
+            SampleAge = TimeSpan.Zero,
+            Status = SensorStatus.Unsupported,
+            DiagnosticDetail = reason,
+            ExtraMetrics = extra
+        };
+    }
+
+    private static string BuildDeviceId(GpuAdapterInfo adapter) =>
+        $"gpu:nvidia:{adapter.DeviceId:X4}:{adapter.Luid:X16}";
+
+    public void Dispose()
+    {
+        lock (_sync)
+        {
+            ShutdownNvmlInternal();
+            if (_nvmlHandle != IntPtr.Zero)
+            {
+                NativeLibrary.Free(_nvmlHandle);
+                _nvmlHandle = IntPtr.Zero;
+            }
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NvmlUtilization
+    {
+        public uint Gpu;
+        public uint Memory;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NvmlPciInfo
+    {
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 16)]
+        public byte[] BusIdLegacy;
+        public uint Domain;
+        public uint Bus;
+        public uint Device;
+        public uint PciDeviceId;
+        public uint PciSubSystemId;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 32)]
+        public byte[] BusId;
+    }
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvmlInitV2Delegate();
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvmlShutdownDelegate();
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvmlDeviceGetCountV2Delegate(out uint deviceCount);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvmlDeviceGetHandleByIndexV2Delegate(uint index, out IntPtr device);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvmlDeviceGetNameDelegate(IntPtr device, [Out] byte[] name, uint length);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvmlDeviceGetPowerUsageDelegate(IntPtr device, out uint powerMw);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvmlDeviceGetEnforcedPowerLimitDelegate(IntPtr device, out uint limitMw);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvmlDeviceGetPowerManagementLimitDelegate(IntPtr device, out uint limitMw);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvmlDeviceGetUtilizationRatesDelegate(IntPtr device, out NvmlUtilization utilization);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvmlDeviceGetClockInfoDelegate(IntPtr device, int type, out uint clockMhz);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvmlDeviceGetMaxClockInfoDelegate(IntPtr device, int type, out uint clockMhz);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvmlDeviceGetTemperatureDelegate(IntPtr device, int sensorType, out uint tempC);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvmlDeviceGetFanSpeedDelegate(IntPtr device, out uint speedPercent);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvmlDeviceGetPciInfoV3Delegate(IntPtr device, out NvmlPciInfo pci);
+}

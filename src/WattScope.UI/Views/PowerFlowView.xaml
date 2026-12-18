@@ -1,0 +1,99 @@
+<UserControl x:Class="WattScope.UI.Views.PowerFlowView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:WattScope.UI.Controls">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="0,0,6,16">
+            <TextBlock Text="{DynamicResource Nav.PowerFlow}" Style="{StaticResource PageHeaderStyle}" />
+            <TextBlock Text="PSU efficiency conversion, OperatingMode selector, and overlap-deduplication inspector."
+                       Style="{StaticResource MutedBodyStyle}" Margin="0,3,0,12" />
+
+            <!-- Energy Flow Pipeline -->
+            <Border Style="{StaticResource GlassCardStyle}" Margin="0,0,0,12">
+                <UniformGrid Columns="5">
+                    <StackPanel HorizontalAlignment="Center">
+                        <TextBlock Text="P_DC (Internal)" Style="{StaticResource KpiLabelStyle}" HorizontalAlignment="Center" />
+                        <TextBlock Text="{Binding PDcWatts, StringFormat='{}{0:F1} W'}" Style="{StaticResource KpiValueStyle}" HorizontalAlignment="Center" />
+                    </StackPanel>
+                    <StackPanel HorizontalAlignment="Center">
+                        <TextBlock Text="PSU Loss / η" Style="{StaticResource KpiLabelStyle}" HorizontalAlignment="Center" />
+                        <TextBlock Text="{Binding PPsuLossWatts, StringFormat='{}{0:F1} W'}" Style="{StaticResource KpiValueStyle}" Foreground="{DynamicResource WarningBrush}" HorizontalAlignment="Center" />
+                        <TextBlock Text="{Binding PsuEfficiency, StringFormat='η = {0:P1}'}" Style="{StaticResource MutedBodyStyle}" HorizontalAlignment="Center" />
+                    </StackPanel>
+                    <StackPanel HorizontalAlignment="Center">
+                        <TextBlock Text="P_PC_AC" Style="{StaticResource KpiLabelStyle}" HorizontalAlignment="Center" />
+                        <TextBlock Text="{Binding PPcAcWatts, StringFormat='{}{0:F1} W'}" Style="{StaticResource KpiValueStyle}" HorizontalAlignment="Center" />
+                    </StackPanel>
+                    <StackPanel HorizontalAlignment="Center">
+                        <TextBlock Text="+ Monitors &amp; Ext" Style="{StaticResource KpiLabelStyle}" HorizontalAlignment="Center" />
+                        <TextBlock Text="{Binding PMonitorsWatts, StringFormat='M: {0:F1} W'}" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" HorizontalAlignment="Center" />
+                        <TextBlock Text="{Binding PExternalWatts, StringFormat='E: {0:F1} W'}" Style="{StaticResource MutedBodyStyle}" HorizontalAlignment="Center" />
+                    </StackPanel>
+                    <StackPanel HorizontalAlignment="Center">
+                        <TextBlock Text="= P_Total" Style="{StaticResource KpiLabelStyle}" HorizontalAlignment="Center" />
+                        <TextBlock Text="{Binding PTotalWatts, StringFormat='{}{0:F1} W'}" Style="{StaticResource KpiValueStyle}" Foreground="{DynamicResource AccentEmeraldBrush}" HorizontalAlignment="Center" />
+                    </StackPanel>
+                </UniformGrid>
+            </Border>
+
+            <!-- PSU Curve & Config -->
+            <Grid Margin="0,0,0,12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="1.2*" />
+                    <ColumnDefinition Width="12" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <Border Style="{StaticResource GlassCardStyle}">
+                    <StackPanel>
+                        <TextBlock Text="PSU Efficiency Curve η(L)" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,8" />
+                        <controls:PsuCurveChart Height="210"
+                                                CurvePoints="{Binding CurvePoints}"
+                                                CurrentLoadFraction="{Binding PsuLoadFraction}"
+                                                CurrentEfficiency="{Binding PsuEfficiency}"
+                                                IsDarkTheme="{Binding IsDarkTheme}" />
+                    </StackPanel>
+                </Border>
+
+                <Border Grid.Column="2" Style="{StaticResource GlassCardStyle}">
+                    <StackPanel>
+                        <TextBlock Text="Mode &amp; PSU Profile" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,8" />
+                        <TextBlock Text="Operating Mode" Style="{StaticResource KpiLabelStyle}" />
+                        <ComboBox ItemsSource="{Binding OperatingModes}" SelectedItem="{Binding SelectedOperatingMode}" Margin="0,2,0,8" />
+                        <TextBlock Text="80 PLUS Tier" Style="{StaticResource KpiLabelStyle}" />
+                        <ComboBox ItemsSource="{Binding PsuTiers}" SelectedItem="{Binding SelectedPsuTier}" Margin="0,2,0,8" />
+                        <TextBlock Text="PSU Rated Watts" Style="{StaticResource KpiLabelStyle}" />
+                        <TextBox Text="{Binding PsuRatedWatts, UpdateSourceTrigger=PropertyChanged}" Margin="0,2,0,8" />
+                        <TextBlock Text="PSU Model Label" Style="{StaticResource KpiLabelStyle}" />
+                        <TextBox Text="{Binding PsuModelName, UpdateSourceTrigger=PropertyChanged}" Margin="0,2,0,10" />
+                        <Button Content="Apply Mode &amp; PSU Profile" Style="{StaticResource AccentButtonStyle}" Command="{Binding ApplyPowerConfigCommand}" />
+                        <TextBlock Text="{Binding SaveStatus}" Foreground="{DynamicResource AccentEmeraldBrush}" Margin="0,6,0,0" FontSize="12" />
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- Overlap Deduplication Inspector -->
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="12" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Border Style="{StaticResource GlassCardStyle}">
+                    <StackPanel>
+                        <TextBlock Text="Excluded Overlap Sensor IDs" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,6" />
+                        <ListBox ItemsSource="{Binding ExcludedSensorIds}" MaxHeight="160" Background="Transparent" BorderThickness="0"
+                                 Foreground="{DynamicResource TextSecondaryBrush}" />
+                    </StackPanel>
+                </Border>
+                <Border Grid.Column="2" Style="{StaticResource GlassCardStyle}">
+                    <StackPanel>
+                        <TextBlock Text="Deduplication &amp; Model Notes" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,6" />
+                        <ListBox ItemsSource="{Binding DeduplicationNotes}" MaxHeight="160" Background="Transparent" BorderThickness="0"
+                                 Foreground="{DynamicResource TextSecondaryBrush}" />
+                    </StackPanel>
+                </Border>
+            </Grid>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

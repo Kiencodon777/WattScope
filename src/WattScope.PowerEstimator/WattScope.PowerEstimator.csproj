@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>WattScope.PowerEstimator</RootNamespace>
+    <AssemblyName>WattScope.PowerEstimator</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\WattScope.Core\WattScope.Core.csproj" />
+  </ItemGroup>
+</Project>

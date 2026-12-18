@@ -1,0 +1,166 @@
+<Window x:Class="WattScope.Installer.InstallerWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="WattScope – PC Energy Monitor Setup"
+        Width="600"
+        Height="470"
+        ResizeMode="CanMinimize"
+        WindowStartupLocation="CenterScreen"
+        Background="#0B0F14"
+        Foreground="#E5E7EB">
+    <Border Margin="18"
+            Padding="22"
+            CornerRadius="12"
+            Background="#131A22"
+            BorderBrush="#243140"
+            BorderThickness="1">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <!-- Header -->
+            <StackPanel Grid.Row="0" Margin="0,0,0,16">
+                <TextBlock Text="WattScope – PC Energy Monitor"
+                           FontSize="20"
+                           FontWeight="SemiBold"
+                           Foreground="#10B981" />
+                <TextBlock x:Name="SubtitleText"
+                           Text="Windows 10/11 64-bit Real-Time Energy &amp; EVN Billing Monitor (v1.0.0)"
+                           Margin="0,4,0,0"
+                           FontSize="12"
+                           Foreground="#94A3B8" />
+            </StackPanel>
+
+            <!-- Install / Uninstall Options -->
+            <Grid Grid.Row="1">
+                <StackPanel x:Name="InstallPanel" Visibility="Visible">
+                    <TextBlock Text="Install Location" FontSize="12" FontWeight="SemiBold" Foreground="#CBD5E1" />
+                    <Grid Margin="0,6,0,12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBox x:Name="InstallDirBox"
+                                 Grid.Column="0"
+                                 Padding="8,6"
+                                 Background="#0B0F14"
+                                 Foreground="#F8FAFC"
+                                 BorderBrush="#334155" />
+                        <Button Grid.Column="1"
+                                Content="Browse..."
+                                Margin="8,0,0,0"
+                                Padding="12,6"
+                                Background="#1E293B"
+                                Foreground="#F8FAFC"
+                                BorderBrush="#334155"
+                                Click="OnBrowseClick" />
+                    </Grid>
+
+                    <CheckBox x:Name="DesktopShortcutCheck"
+                              Content="Create Desktop shortcut"
+                              IsChecked="True"
+                              Foreground="#E2E8F0"
+                              Margin="0,4" />
+                    <CheckBox x:Name="StartMenuShortcutCheck"
+                              Content="Create Start Menu shortcuts"
+                              IsChecked="True"
+                              Foreground="#E2E8F0"
+                              Margin="0,4" />
+                    <CheckBox x:Name="AutostartCheck"
+                              Content="Start WattScope minimized with Windows"
+                              Foreground="#E2E8F0"
+                              Margin="0,4" />
+                    <CheckBox x:Name="ServiceCheck"
+                              Content="Install &amp; start Windows Service (requires Administrator)"
+                              Foreground="#E2E8F0"
+                              Margin="0,4" />
+                    <CheckBox x:Name="PortableCheck"
+                              Content="Portable mode (store database inside ./data)"
+                              Foreground="#E2E8F0"
+                              Margin="0,4" />
+                    <CheckBox x:Name="LaunchAfterCheck"
+                              Content="Launch WattScope after installation completes"
+                              IsChecked="True"
+                              Foreground="#10B981"
+                              Margin="0,8,0,0" />
+                </StackPanel>
+
+                <StackPanel x:Name="UninstallPanel" Visibility="Collapsed">
+                    <TextBlock Text="Uninstall Location" FontSize="12" FontWeight="SemiBold" Foreground="#CBD5E1" />
+                    <TextBox x:Name="UninstallDirBox"
+                             Margin="0,6,0,14"
+                             Padding="8,6"
+                             IsReadOnly="True"
+                             Background="#0B0F14"
+                             Foreground="#94A3B8"
+                             BorderBrush="#334155" />
+
+                    <TextBlock Text="User Energy History Database &amp; Settings"
+                               FontSize="13"
+                               FontWeight="SemiBold"
+                               Foreground="#F8FAFC"
+                               Margin="0,4,0,8" />
+                    <RadioButton x:Name="KeepDataRadio"
+                                 GroupName="DataPolicy"
+                                 IsChecked="True"
+                                 Content="Keep user history database (wattscope.db) &amp; settings (Recommended)"
+                                 Foreground="#10B981"
+                                 Margin="0,4" />
+                    <RadioButton x:Name="PurgeDataRadio"
+                                 GroupName="DataPolicy"
+                                 Content="Delete all data (wattscope.db, logs, backups, and secrets)"
+                                 Foreground="#F87171"
+                                 Margin="0,4" />
+                </StackPanel>
+            </Grid>
+
+            <!-- Progress -->
+            <StackPanel Grid.Row="2" Margin="0,12,0,14">
+                <TextBlock x:Name="StatusText"
+                           Text="Ready."
+                           FontSize="12"
+                           Foreground="#94A3B8"
+                           Margin="0,0,0,6" />
+                <ProgressBar x:Name="Progress"
+                             Height="8"
+                             Minimum="0"
+                             Maximum="100"
+                             Value="0"
+                             Background="#0B0F14"
+                             Foreground="#10B981" />
+            </StackPanel>
+
+            <!-- Actions -->
+            <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button x:Name="SwitchModeButton"
+                        Content="Uninstall Existing..."
+                        Padding="14,8"
+                        Margin="0,0,10,0"
+                        Background="#1E293B"
+                        Foreground="#CBD5E1"
+                        BorderBrush="#334155"
+                        Click="OnSwitchModeClick" />
+                <Button x:Name="PrimaryButton"
+                        Content="Install"
+                        Padding="22,8"
+                        FontWeight="SemiBold"
+                        Background="#10B981"
+                        Foreground="#06281E"
+                        BorderThickness="0"
+                        Click="OnPrimaryClick" />
+                <Button x:Name="CloseButton"
+                        Content="Cancel"
+                        Padding="14,8"
+                        Margin="10,0,0,0"
+                        Background="#1E293B"
+                        Foreground="#E2E8F0"
+                        BorderBrush="#334155"
+                        Click="OnCloseClick" />
+            </StackPanel>
+        </Grid>
+    </Border>
+</Window>

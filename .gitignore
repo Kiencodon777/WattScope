@@ -1,0 +1,35 @@
+# Build outputs
+bin/
+obj/
+dist/
+out/
+publish/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+.vs/
+.vscode/
+
+# Test & benchmark results
+TestResults/
+*.trx
+*.coverage
+*.coveragexml
+coverage*/
+
+# Local database & runtime data
+data/
+logs/
+*.db
+*.db-wal
+*.db-shm
+*.bak
+secrets.dat
+portable.flag
+
+# OS & temp
+Thumbs.db
+Desktop.ini
+*.tmp
+*.log

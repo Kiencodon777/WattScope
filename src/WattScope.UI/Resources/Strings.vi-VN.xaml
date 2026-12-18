@@ -1,0 +1,73 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:sys="clr-namespace:System;assembly=mscorlib">
+    <sys:String x:Key="App.Title">WattScope – Giám Sát Điện Năng PC</sys:String>
+    <sys:String x:Key="App.Subtitle">Giám sát công suất thực, kWh &amp; tiền điện EVN Việt Nam</sys:String>
+
+    <sys:String x:Key="Nav.Dashboard">Tổng quan</sys:String>
+    <sys:String x:Key="Nav.Components">Linh kiện</sys:String>
+    <sys:String x:Key="Nav.PowerFlow">Luồng công suất</sys:String>
+    <sys:String x:Key="Nav.Applications">Ứng dụng</sys:String>
+    <sys:String x:Key="Nav.Timeline">Biểu đồ lịch sử</sys:String>
+    <sys:String x:Key="Nav.Billing">Tiền điện &amp; Hóa đơn</sys:String>
+    <sys:String x:Key="Nav.TariffManager">Biểu giá EVN</sys:String>
+    <sys:String x:Key="Nav.ForecastSimulator">Dự báo &amp; Mô phỏng</sys:String>
+    <sys:String x:Key="Nav.SmartMeters">Ổ cắm thông minh</sys:String>
+    <sys:String x:Key="Nav.Calibration">Hiệu chỉnh</sys:String>
+    <sys:String x:Key="Nav.Insights">Phân tích thông minh</sys:String>
+    <sys:String x:Key="Nav.BudgetsAlerts">Ngân sách &amp; Cảnh báo</sys:String>
+    <sys:String x:Key="Nav.Diagnostics">Chẩn đoán &amp; Xuất</sys:String>
+    <sys:String x:Key="Nav.Settings">Cài đặt</sys:String>
+
+    <sys:String x:Key="Common.TotalPower">Tổng công suất (P_Total)</sys:String>
+    <sys:String x:Key="Common.PcAcPower">PC AC (P_PC_AC)</sys:String>
+    <sys:String x:Key="Common.DcPower">Linh kiện DC (P_DC)</sys:String>
+    <sys:String x:Key="Common.PsuLoss">Tổn hao PSU</sys:String>
+    <sys:String x:Key="Common.Monitors">Màn hình</sys:String>
+    <sys:String x:Key="Common.External">Thiết bị ngoài</sys:String>
+    <sys:String x:Key="Common.TodayEnergy">Hôm nay (kWh / VNĐ)</sys:String>
+    <sys:String x:Key="Common.MonthEnergy">Kỳ này (kWh / VNĐ)</sys:String>
+    <sys:String x:Key="Common.Save">Lưu cấu hình</sys:String>
+    <sys:String x:Key="Common.Refresh">Làm mới</sys:String>
+    <sys:String x:Key="Common.MiniMonitor">Mini Monitor</sys:String>
+
+    <sys:String x:Key="Tray.ShowHide">Hiện / Ẩn WattScope</sys:String>
+    <sys:String x:Key="Tray.ToggleMini">Bật / Tắt Mini Monitor</sys:String>
+    <sys:String x:Key="Tray.Sampling">Chu kỳ lấy mẫu</sys:String>
+    <sys:String x:Key="Tray.PauseMonitoring">Tạm dừng giám sát</sys:String>
+    <sys:String x:Key="Tray.ResumeMonitoring">Tiếp tục giám sát</sys:String>
+    <sys:String x:Key="Tray.ViewTodayStats">Xem thống kê hôm nay</sys:String>
+    <sys:String x:Key="Tray.CheckTariff">Kiểm tra giá điện</sys:String>
+    <sys:String x:Key="Tray.StopService">Dừng hoàn toàn dịch vụ giám sát</sys:String>
+    <sys:String x:Key="Tray.Exit">Thoát WattScope UI</sys:String>
+
+    <sys:String x:Key="Mini.AlwaysOnTop">Luôn nổi</sys:String>
+    <sys:String x:Key="Mini.MonthCost">Tiền điện tháng này</sys:String>
+
+    <sys:String x:Key="Dash.MonthForecast">Dự báo cuối tháng</sys:String>
+    <sys:String x:Key="Dash.CpuPower">Công suất CPU</sys:String>
+    <sys:String x:Key="Dash.GpuPower">Công suất GPU</sys:String>
+    <sys:String x:Key="Dash.OtherDcPower">Linh kiện DC khác</sys:String>
+    <sys:String x:Key="Dash.PeakPower">Công suất đỉnh</sys:String>
+    <sys:String x:Key="Dash.AvgPower">Công suất TB</sys:String>
+    <sys:String x:Key="Dash.Uptime">Thời gian hoạt động</sys:String>
+    <sys:String x:Key="Dash.ActiveTariff">Biểu giá đang áp dụng</sys:String>
+
+    <sys:String x:Key="Tariff.ReferenceSeedBadge">Bản tham chiếu nội bộ — Chưa xác minh web (NOT VERIFIED)</sys:String>
+    <sys:String x:Key="Tariff.VerifiedBadge">Đã xác minh từ nguồn chính thức</sys:String>
+    <sys:String x:Key="Psu.UncalibratedBanner">Đang dùng đường cong PSU mặc định (550W 80 PLUS Bronze) chưa hiệu chỉnh</sys:String>
+    <sys:String x:Key="Insights.ReadOnlyDisclaimer">Cơ chế chỉ đọc: WattScope KHÔNG BAO GIỜ tự chỉnh BIOS, điện áp, Windows Power Plan hay tắt tiến trình.</sys:String>
+
+    <sys:String x:Key="Insight.HighIdlePower.Title">Công suất ở trạng thái nghỉ (Idle) đang cao</sys:String>
+    <sys:String x:Key="Insight.HighIdlePower.Description">PC tiêu thụ trên 65 W khi đang nghỉ. Kiểm tra C-states, GPU bị đánh thức nền hoặc thời gian tự ngủ màn hình/máy.</sys:String>
+    <sys:String x:Key="Insight.PsuUncalibrated.Title">Đường cong hiệu suất PSU chưa được hiệu chỉnh</sys:String>
+    <sys:String x:Key="Insight.PsuUncalibrated.Description">Đang dùng cấu hình PSU mặc định 550W 80 PLUS Bronze. Hãy nhập đúng công suất/chuẩn PSU thực tế để giảm sai số AC.</sys:String>
+    <sys:String x:Key="Insight.MonitorBrightness.Title">Tiêu thụ điện từ màn hình đang cao</sys:String>
+    <sys:String x:Key="Insight.MonitorBrightness.Description">Giảm độ sáng màn hình khoảng 20% hoặc rút ngắn thời gian tắt màn hình khi rảnh sẽ giảm đáng kể điện năng.</sys:String>
+    <sys:String x:Key="Insight.ExternalStandby.Title">Thiết bị ngoại vi bật 24/7 tiêu thụ nền đáng kể</sys:String>
+    <sys:String x:Key="Insight.ExternalStandby.Description">Tắt nguồn thiết bị ngoại vi không cần thiết vào ban đêm giúp tiết kiệm kWh tích lũy hàng tháng.</sys:String>
+    <sys:String x:Key="Insight.EvnHighTier.Title">Đã chạm bậc thang EVN giá cao (Bậc 4/5)</sys:String>
+    <sys:String x:Key="Insight.EvnHighTier.Description">Sản lượng chu kỳ đã vượt 400 kWh nên mỗi kWh tiết kiệm được mang lại hiệu quả giảm chi phí hóa đơn rất lớn.</sys:String>
+    <sys:String x:Key="Insight.TopAppConsumer.Title">Ứng dụng tiêu thụ điện năng cao nhất kỳ</sys:String>
+    <sys:String x:Key="Insight.TopAppConsumer.Description">Tiến trình đứng đầu bảng chiếm tỷ trọng kWh lớn nhất trong kỳ hiện tại; hãy kiểm tra thủ công nếu chạy ngoài ý muốn.</sys:String>
+</ResourceDictionary>

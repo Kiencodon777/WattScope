@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <RootNamespace>WattScope.UI</RootNamespace>
+    <AssemblyName>WattScope</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\WattScope.Core\WattScope.Core.csproj" />
+    <ProjectReference Include="..\WattScope.Analytics\WattScope.Analytics.csproj" />
+    <ProjectReference Include="..\WattScope.BillingEngine\WattScope.BillingEngine.csproj" />
+    <ProjectReference Include="..\WattScope.TariffUpdater\WattScope.TariffUpdater.csproj" />
+    <ProjectReference Include="..\WattScope.Calibration\WattScope.Calibration.csproj" />
+    <ProjectReference Include="..\WattScope.Database\WattScope.Database.csproj" />
+    <ProjectReference Include="..\WattScope.PowerEstimator\WattScope.PowerEstimator.csproj" />
+    <ProjectReference Include="..\WattScope.SmartMeter\WattScope.SmartMeter.csproj" />
+    <ProjectReference Include="..\WattScope.Notifications\WattScope.Notifications.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+    <PackageReference Include="H.NotifyIcon.Wpf" Version="2.4.1" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="8.0.1" />
+    <PackageReference Include="Serilog" Version="4.4.2" />
+    <PackageReference Include="Serilog.Sinks.File" Version="6.0.0" />
+  </ItemGroup>
+</Project>
