@@ -21,9 +21,17 @@ public sealed class IpcPipeClient : IWattScopeIpcClient
         WriteIndented = false
     };
 
+    private static readonly HashSet<string> FastCommands = new(StringComparer.Ordinal)
+    {
+        IpcCommands.GetLiveSnapshot,
+        IpcCommands.GetServiceStatus,
+        IpcCommands.GetCapabilityMatrix
+    };
+
     private readonly string _pipeName;
     private readonly int _connectTimeoutMs;
-    private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly SemaphoreSlim _fastGate = new(1, 1);
+    private NamedPipeClientStream? _fastPipe;
     private bool _disposed;
 
     public double LastRoundtripMs { get; private set; }
@@ -36,7 +44,7 @@ public sealed class IpcPipeClient : IWattScopeIpcClient
         _connectTimeoutMs = connectTimeoutMs > 0 ? connectTimeoutMs : PipeConstants.ConnectTimeoutMs;
     }
 
-    public async Task<IpcResponse> SendAsync(IpcRequest request, CancellationToken cancellationToken = default)
+    public Task<IpcResponse> SendAsync(IpcRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -45,54 +53,141 @@ public sealed class IpcPipeClient : IWattScopeIpcClient
             ? request with { CorrelationId = Guid.NewGuid().ToString("N") }
             : request;
 
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        return FastCommands.Contains(normalizedReq.Command)
+            ? SendPooledFastAsync(normalizedReq, cancellationToken)
+            : SendIsolatedAsync(normalizedReq, cancellationToken);
+    }
+
+    private async Task<IpcResponse> SendPooledFastAsync(IpcRequest req, CancellationToken ct)
+    {
+        await _fastGate.WaitAsync(ct).ConfigureAwait(false);
         var sw = Stopwatch.StartNew();
         try
         {
-            await using var client = new NamedPipeClientStream(
-                serverName: ".",
-                pipeName: _pipeName,
-                direction: PipeDirection.InOut,
-                options: PipeOptions.Asynchronous,
-                impersonationLevel: TokenImpersonationLevel.Identification);
-
-            await client.ConnectAsync(_connectTimeoutMs, cancellationToken).ConfigureAwait(false);
-
-            byte[] reqBytes = JsonSerializer.SerializeToUtf8Bytes(normalizedReq, JsonOptions);
-            byte[] framed = new byte[4 + reqBytes.Length];
-            BinaryPrimitives.WriteInt32LittleEndian(framed.AsSpan(0, 4), reqBytes.Length);
-            Buffer.BlockCopy(reqBytes, 0, framed, 4, reqBytes.Length);
-
-            await client.WriteAsync(framed, cancellationToken).ConfigureAwait(false);
-            await client.FlushAsync(cancellationToken).ConfigureAwait(false);
-
-            byte[] lenBuf = new byte[4];
-            if (!await ReadExactAsync(client, lenBuf, cancellationToken).ConfigureAwait(false))
+            for (int attempt = 0; attempt < 2; attempt++)
             {
-                return new IpcResponse(false, "IPC pipe closed before response header.", null, normalizedReq.CorrelationId);
+                bool reusedExisting = _fastPipe is { IsConnected: true };
+                try
+                {
+                    if (_fastPipe is not { IsConnected: true })
+                    {
+                        await ResetFastPipeAsync().ConfigureAwait(false);
+                        var pipe = new NamedPipeClientStream(
+                            serverName: ".",
+                            pipeName: _pipeName,
+                            direction: PipeDirection.InOut,
+                            options: PipeOptions.Asynchronous,
+                            impersonationLevel: TokenImpersonationLevel.Identification);
+                        await pipe.ConnectAsync(_connectTimeoutMs, ct).ConfigureAwait(false);
+                        _fastPipe = pipe;
+                    }
+
+                    var resp = await WriteAndReadFrameAsync(_fastPipe!, req, ct).ConfigureAwait(false);
+                    if (resp is null)
+                    {
+                        await ResetFastPipeAsync().ConfigureAwait(false);
+                        if (reusedExisting && attempt == 0)
+                        {
+                            continue;
+                        }
+                        return new IpcResponse(false, "IPC pipe closed before complete response.", null, req.CorrelationId);
+                    }
+
+                    sw.Stop();
+                    LastRoundtripMs = Math.Round(sw.Elapsed.TotalMilliseconds, 2);
+                    return resp;
+                }
+                catch (OperationCanceledException)
+                {
+                    await ResetFastPipeAsync().ConfigureAwait(false);
+                    throw;
+                }
+                catch (Exception ex) when (reusedExisting && attempt == 0 && ex is IOException or EndOfStreamException)
+                {
+                    await ResetFastPipeAsync().ConfigureAwait(false);
+                }
+                catch
+                {
+                    await ResetFastPipeAsync().ConfigureAwait(false);
+                    throw;
+                }
             }
 
-            int respLen = BinaryPrimitives.ReadInt32LittleEndian(lenBuf);
-            if (respLen <= 0 || respLen > MaxMessageBytes)
-            {
-                return new IpcResponse(false, $"Invalid IPC response length: {respLen}", null, normalizedReq.CorrelationId);
-            }
-
-            byte[] respBuf = new byte[respLen];
-            if (!await ReadExactAsync(client, respBuf, cancellationToken).ConfigureAwait(false))
-            {
-                return new IpcResponse(false, "IPC pipe closed before response payload.", null, normalizedReq.CorrelationId);
-            }
-
-            sw.Stop();
-            LastRoundtripMs = Math.Round(sw.Elapsed.TotalMilliseconds, 2);
-
-            var resp = JsonSerializer.Deserialize<IpcResponse>(respBuf, JsonOptions);
-            return resp ?? new IpcResponse(false, "Empty IPC response.", null, normalizedReq.CorrelationId);
+            return new IpcResponse(false, "IPC connection failed.", null, req.CorrelationId);
         }
         finally
         {
-            _gate.Release();
+            _fastGate.Release();
+        }
+    }
+
+    private async Task<IpcResponse> SendIsolatedAsync(IpcRequest req, CancellationToken ct)
+    {
+        var sw = Stopwatch.StartNew();
+        await using var client = new NamedPipeClientStream(
+            serverName: ".",
+            pipeName: _pipeName,
+            direction: PipeDirection.InOut,
+            options: PipeOptions.Asynchronous,
+            impersonationLevel: TokenImpersonationLevel.Identification);
+
+        await client.ConnectAsync(_connectTimeoutMs, ct).ConfigureAwait(false);
+        var resp = await WriteAndReadFrameAsync(client, req, ct).ConfigureAwait(false);
+        if (resp is null)
+        {
+            return new IpcResponse(false, "IPC pipe closed before response.", null, req.CorrelationId);
+        }
+
+        sw.Stop();
+        LastRoundtripMs = Math.Round(sw.Elapsed.TotalMilliseconds, 2);
+        return resp;
+    }
+
+    private static async Task<IpcResponse?> WriteAndReadFrameAsync(NamedPipeClientStream pipe, IpcRequest req, CancellationToken ct)
+    {
+        byte[] reqBytes = JsonSerializer.SerializeToUtf8Bytes(req, JsonOptions);
+        byte[] framed = new byte[4 + reqBytes.Length];
+        BinaryPrimitives.WriteInt32LittleEndian(framed.AsSpan(0, 4), reqBytes.Length);
+        Buffer.BlockCopy(reqBytes, 0, framed, 4, reqBytes.Length);
+
+        await pipe.WriteAsync(framed, ct).ConfigureAwait(false);
+        await pipe.FlushAsync(ct).ConfigureAwait(false);
+
+        byte[] lenBuf = new byte[4];
+        if (!await ReadExactAsync(pipe, lenBuf, ct).ConfigureAwait(false))
+        {
+            return null;
+        }
+
+        int respLen = BinaryPrimitives.ReadInt32LittleEndian(lenBuf);
+        if (respLen <= 0 || respLen > MaxMessageBytes)
+        {
+            throw new InvalidDataException($"Invalid IPC response length: {respLen}");
+        }
+
+        byte[] respBuf = new byte[respLen];
+        if (!await ReadExactAsync(pipe, respBuf, ct).ConfigureAwait(false))
+        {
+            return null;
+        }
+
+        return JsonSerializer.Deserialize<IpcResponse>(respBuf, JsonOptions)
+            ?? new IpcResponse(false, "Empty IPC response.", null, req.CorrelationId);
+    }
+
+    private async Task ResetFastPipeAsync()
+    {
+        var pipe = _fastPipe;
+        _fastPipe = null;
+        if (pipe is not null)
+        {
+            try
+            {
+                await pipe.DisposeAsync().ConfigureAwait(false);
+            }
+            catch
+            {
+            }
         }
     }
 
@@ -117,7 +212,7 @@ public sealed class IpcPipeClient : IWattScopeIpcClient
 
     public async Task<IReadOnlyList<AppEnergySample>> GetAppEnergyAsync(DateTimeOffset fromUtc, DateTimeOffset toUtc, CancellationToken cancellationToken = default)
     {
-        var payload = JsonSerializer.Serialize(new AppEnergyQueryPayload(fromUtc, toUtc, 30), JsonOptions);
+        var payload = JsonSerializer.Serialize(new AppEnergyQueryPayload(fromUtc, toUtc, 50), JsonOptions);
         var resp = await SendAsync(new IpcRequest(IpcCommands.GetAppEnergy, payload), cancellationToken).ConfigureAwait(false);
         return DeserializePayload<List<AppEnergySample>>(resp) ?? [];
     }
@@ -195,12 +290,21 @@ public sealed class IpcPipeClient : IWattScopeIpcClient
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
+        await _fastGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await ResetFastPipeAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _fastGate.Release();
+        }
+
         var normalizedReq = new IpcRequest(
             IpcCommands.ShutdownService,
             null,
             Guid.NewGuid().ToString("N"));
 
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         var sw = Stopwatch.StartNew();
         bool wroteRequest = false;
         try
@@ -251,10 +355,6 @@ public sealed class IpcPipeClient : IWattScopeIpcClient
         {
             return true;
         }
-        finally
-        {
-            _gate.Release();
-        }
     }
 
     private static T? DeserializePayload<T>(IpcResponse resp)
@@ -282,17 +382,17 @@ public sealed class IpcPipeClient : IWattScopeIpcClient
         return true;
     }
 
-    public ValueTask DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         if (_disposed)
         {
-            return ValueTask.CompletedTask;
+            return;
         }
 
         _disposed = true;
-        _gate.Dispose();
-        return ValueTask.CompletedTask;
+        await ResetFastPipeAsync().ConfigureAwait(false);
+        _fastGate.Dispose();
     }
 
-    private sealed record AppEnergyQueryPayload(DateTimeOffset FromUtc, DateTimeOffset ToUtc, int Limit = 30);
+    private sealed record AppEnergyQueryPayload(DateTimeOffset FromUtc, DateTimeOffset ToUtc, int Limit = 50);
 }

@@ -13,7 +13,13 @@ public sealed record PeriodAnalyticsReport(
     TimelineSeriesResult Timeline,
     IReadOnlyList<AppEnergySample> TopApps,
     BillingResult Billing,
-    TimeSpan TotalGapDuration);
+    TimeSpan TotalGapDuration)
+{
+    public double ValidTelemetryHours { get; init; } = 0.0;
+    public int ValidTelemetryDays { get; init; } = 0;
+    public bool HasSufficientData { get; init; } = true;
+    public DateOnly? FirstTelemetryDateInCycle { get; init; } = null;
+}
 
 public sealed class AnalyticsQueryService
 {
@@ -142,6 +148,38 @@ public sealed class AnalyticsQueryService
             }
         }
 
+        double validHours;
+        int validDays;
+        DateOnly? firstTelemetryDate;
+
+        var dbCoverage = await _database
+            .GetTelemetryCoverageAsync(fromUtc, toUtc, _vietnamTz, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (dbCoverage is not null)
+        {
+            validHours = dbCoverage.ValidActiveHours;
+            validDays = dbCoverage.ValidActiveDays;
+            firstTelemetryDate = dbCoverage.FirstTelemetryDateInCycle;
+        }
+        else
+        {
+            var distinctDays = new SortedSet<DateOnly>();
+            foreach (var b in timeline.Buckets)
+            {
+                if (b.SampleCount > 0)
+                {
+                    distinctDays.Add(DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(b.BucketStartUtc, _vietnamTz).DateTime));
+                }
+            }
+
+            firstTelemetryDate = distinctDays.Count > 0 ? distinctDays.Min : null;
+            validDays = distinctDays.Count;
+            validHours = EstimateActiveHoursFromBuckets(timeline.Buckets, resolution);
+        }
+
+        var hasSufficientData = validHours >= 24.0 || validDays >= 2;
+
         return new PeriodAnalyticsReport(
             fromUtc,
             toUtc,
@@ -150,7 +188,32 @@ public sealed class AnalyticsQueryService
             timeline,
             topApps,
             billing,
-            totalGap);
+            totalGap)
+        {
+            ValidTelemetryHours = Math.Round(validHours, 2),
+            ValidTelemetryDays = validDays,
+            HasSufficientData = hasSufficientData,
+            FirstTelemetryDateInCycle = firstTelemetryDate
+        };
+    }
+
+    private static double EstimateActiveHoursFromBuckets(
+        IReadOnlyList<RollupBucket> buckets,
+        TimelineResolution resolution)
+    {
+        if (buckets.Count == 0)
+        {
+            return 0.0;
+        }
+
+        return resolution switch
+        {
+            TimelineResolution.Raw => buckets.Sum(b => Math.Max(0, b.SampleCount)) / 3600.0,
+            TimelineResolution.Minute => buckets.Count / 60.0,
+            TimelineResolution.Hour => buckets.Count,
+            TimelineResolution.Day => buckets.Count * 24.0,
+            _ => buckets.Count / 60.0
+        };
     }
 
     public static (DateOnly Start, DateOnly End) ResolveBillingCycleDates(DateOnly referenceDate, int billingStartDay)

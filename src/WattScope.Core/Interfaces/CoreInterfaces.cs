@@ -66,6 +66,12 @@ public interface ITelemetryDatabase
     Task BackupDatabaseAsync(string destPath, CancellationToken cancellationToken = default);
     Task<DatabaseIntegrityReport> RestoreDatabaseAsync(string srcPath, CancellationToken cancellationToken = default);
     Task CheckpointWalAsync(CancellationToken cancellationToken = default);
+    Task<TelemetryCoverageSummary?> GetTelemetryCoverageAsync(
+        DateTimeOffset fromUtc,
+        DateTimeOffset toUtc,
+        TimeZoneInfo? timeZone = null,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult<TelemetryCoverageSummary?>(null);
 }
 
 public interface ISmartMeterClient

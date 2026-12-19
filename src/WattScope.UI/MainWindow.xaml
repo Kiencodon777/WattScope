@@ -7,117 +7,194 @@
         Title="{DynamicResource App.Title}"
         Width="1260"
         Height="820"
-        MinWidth="980"
-        MinHeight="640"
+        MinWidth="920"
+        MinHeight="620"
         WindowStartupLocation="CenterScreen"
         Background="{DynamicResource WindowAmbientBrush}">
     <Window.Resources>
         <conv:BoolToVisibilityConverter x:Key="BoolVis" />
+        <conv:BoolInvertConverter x:Key="BoolInvert" />
         <conv:EnumMatchConverter x:Key="EnumMatch" />
         <conv:AlertSeverityToBrushConverter x:Key="SevBrush" />
 
-        <DataTemplate DataType="{x:Type vm:DashboardViewModel}"><views:DashboardView /></DataTemplate>
-        <DataTemplate DataType="{x:Type vm:ComponentsViewModel}"><views:ComponentsView /></DataTemplate>
-        <DataTemplate DataType="{x:Type vm:PowerFlowViewModel}"><views:PowerFlowView /></DataTemplate>
-        <DataTemplate DataType="{x:Type vm:ApplicationsViewModel}"><views:ApplicationsView /></DataTemplate>
-        <DataTemplate DataType="{x:Type vm:TimelineViewModel}"><views:TimelineView /></DataTemplate>
-        <DataTemplate DataType="{x:Type vm:BillingViewModel}"><views:BillingView /></DataTemplate>
-        <DataTemplate DataType="{x:Type vm:TariffManagerViewModel}"><views:TariffManagerView /></DataTemplate>
-        <DataTemplate DataType="{x:Type vm:ForecastSimulatorViewModel}"><views:ForecastSimulatorView /></DataTemplate>
-        <DataTemplate DataType="{x:Type vm:SmartMetersViewModel}"><views:SmartMetersView /></DataTemplate>
-        <DataTemplate DataType="{x:Type vm:CalibrationViewModel}"><views:CalibrationView /></DataTemplate>
-        <DataTemplate DataType="{x:Type vm:InsightsViewModel}"><views:InsightsView /></DataTemplate>
-        <DataTemplate DataType="{x:Type vm:BudgetsAlertsViewModel}"><views:BudgetsAlertsView /></DataTemplate>
-        <DataTemplate DataType="{x:Type vm:DiagnosticsViewModel}"><views:DiagnosticsView /></DataTemplate>
+        <DataTemplate DataType="{x:Type vm:OverviewViewModel}"><views:OverviewView /></DataTemplate>
+        <DataTemplate DataType="{x:Type vm:DevicesViewModel}"><views:DevicesView /></DataTemplate>
+        <DataTemplate DataType="{x:Type vm:HistoryViewModel}"><views:HistoryView /></DataTemplate>
+        <DataTemplate DataType="{x:Type vm:BillingPageViewModel}"><views:BillingPageView /></DataTemplate>
         <DataTemplate DataType="{x:Type vm:SettingsViewModel}"><views:SettingsView /></DataTemplate>
     </Window.Resources>
 
     <Grid>
         <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="236" />
+            <ColumnDefinition Width="Auto" />
             <ColumnDefinition Width="*" />
         </Grid.ColumnDefinitions>
 
-        <!-- Liquid Glass Sidebar -->
-        <Border Background="{DynamicResource SidebarBrush}"
+        <!-- Minimal Liquid Glass Collapsible 5-Item Sidebar (220px <-> 64px) -->
+        <Border x:Name="SidebarBorder"
+                Background="{DynamicResource SidebarBrush}"
                 BorderBrush="{DynamicResource GlassBorderBrush}"
                 BorderThickness="0,0,1,0"
-                Padding="12,16">
+                Padding="10,14">
+            <Border.Style>
+                <Style TargetType="Border">
+                    <Setter Property="Width" Value="220" />
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding IsSidebarCollapsed}" Value="True">
+                            <Setter Property="Width" Value="64" />
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </Border.Style>
+
             <DockPanel>
-                <StackPanel DockPanel.Dock="Top" Margin="6,0,6,14">
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <Border Width="28" Height="28" CornerRadius="8" Background="{DynamicResource AccentGradientBrush}" Margin="0,0,10,0">
-                            <TextBlock Text="⚡" Foreground="White" FontSize="15" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                <!-- Brand Header + Collapse Button -->
+                <DockPanel DockPanel.Dock="Top" Margin="4,0,4,16">
+                    <Button DockPanel.Dock="Right"
+                            Style="{StaticResource GlassButtonStyle}"
+                            Padding="6,5"
+                            Command="{Binding ToggleSidebarCommand}"
+                            ToolTip="{DynamicResource Nav.ToggleSidebarTooltip}">
+                        <Path Data="M 0,2 H 12 M 0,6 H 12 M 0,10 H 12"
+                              Stroke="{DynamicResource TextSecondaryBrush}"
+                              StrokeThickness="1.6"
+                              StrokeStartLineCap="Round"
+                              StrokeEndLineCap="Round" />
+                    </Button>
+
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center"
+                                Visibility="{Binding IsSidebarCollapsed, Converter={StaticResource BoolVis}, ConverterParameter=Invert}">
+                        <Border Width="30" Height="30" CornerRadius="9" Background="{DynamicResource AccentEmeraldBrush}" Margin="0,0,10,0">
+                            <Path Data="M 16,5 L 9,15 H 14 L 12,24 L 21,13 H 15 Z"
+                                  Fill="{DynamicResource AccentEmeraldTextBrush}"
+                                  Stretch="Uniform"
+                                  Margin="6" />
                         </Border>
                         <StackPanel>
-                            <TextBlock Text="WattScope" FontSize="17" FontWeight="Bold" Foreground="{DynamicResource TextPrimaryBrush}" />
-                            <TextBlock Text="PC Energy Monitor" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" />
+                            <TextBlock Text="WattScope" FontSize="16.5" FontWeight="Bold" Foreground="{DynamicResource TextPrimaryBrush}" />
+                            <TextBlock Text="V2 Liquid Glass" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" />
                         </StackPanel>
                     </StackPanel>
-                </StackPanel>
+                </DockPanel>
 
-                <StackPanel DockPanel.Dock="Bottom" Margin="4,10,4,0">
-                    <Border Background="{DynamicResource GlassCardBrush}" BorderBrush="{DynamicResource GlassBorderBrush}" BorderThickness="1" CornerRadius="10" Padding="10,8">
-                        <StackPanel>
-                            <StackPanel Orientation="Horizontal">
-                                <Ellipse Width="8" Height="8" Margin="0,0,6,0"
-                                         Fill="{DynamicResource AccentEmeraldBrush}"
-                                         Visibility="{Binding IsConnected, Converter={StaticResource BoolVis}}" />
-                                <Ellipse Width="8" Height="8" Margin="0,0,6,0"
-                                         Fill="{DynamicResource WarningBrush}"
-                                         Visibility="{Binding IsConnected, Converter={StaticResource BoolVis}, ConverterParameter=Invert}" />
-                                <TextBlock Text="{Binding CollectorBadge}" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource TextPrimaryBrush}" />
-                            </StackPanel>
-                            <TextBlock Text="{Binding IpcLatencyText, StringFormat='IPC RTT: {0}'}" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,2,0,0" />
+                <!-- Bottom Collector Status Pill -->
+                <Border DockPanel.Dock="Bottom"
+                        Background="{DynamicResource GlassCardBrush}"
+                        BorderBrush="{DynamicResource GlassBorderBrush}"
+                        BorderThickness="1"
+                        CornerRadius="10"
+                        Padding="9,8"
+                        Margin="2,10,2,0">
+                    <StackPanel>
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Left">
+                            <Ellipse Width="8" Height="8" Margin="0,0,7,0" VerticalAlignment="Center"
+                                     Fill="{DynamicResource AccentEmeraldBrush}"
+                                     Visibility="{Binding IsConnected, Converter={StaticResource BoolVis}}" />
+                            <Ellipse Width="8" Height="8" Margin="0,0,7,0" VerticalAlignment="Center"
+                                     Fill="{DynamicResource WarningBrush}"
+                                     Visibility="{Binding IsConnected, Converter={StaticResource BoolVis}, ConverterParameter=Invert}" />
+                            <TextBlock Text="{Binding CollectorBadge}"
+                                       FontWeight="SemiBold"
+                                       FontSize="12"
+                                       Foreground="{DynamicResource TextPrimaryBrush}"
+                                       Visibility="{Binding IsSidebarCollapsed, Converter={StaticResource BoolVis}, ConverterParameter=Invert}" />
                         </StackPanel>
-                    </Border>
-                </StackPanel>
+                        <TextBlock Text="{Binding IpcLatencyText, StringFormat='IPC RTT: {0}'}"
+                                   FontSize="11"
+                                   Foreground="{DynamicResource TextSecondaryBrush}"
+                                   Margin="0,3,0,0">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                    <Style.Triggers>
+                                        <MultiDataTrigger>
+                                            <MultiDataTrigger.Conditions>
+                                                <Condition Binding="{Binding IsAdvancedMode}" Value="True" />
+                                                <Condition Binding="{Binding IsSidebarCollapsed}" Value="False" />
+                                            </MultiDataTrigger.Conditions>
+                                            <Setter Property="Visibility" Value="Visible" />
+                                        </MultiDataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                    </StackPanel>
+                </Border>
 
-                <!-- 14 Sidebar Navigation Pages -->
+                <!-- 5 Primary Navigation Destinations -->
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                     <StackPanel>
-                        <RadioButton Style="{StaticResource NavItemButtonStyle}" Content="{DynamicResource Nav.Dashboard}"
-                                     IsChecked="{Binding SelectedPage, Converter={StaticResource EnumMatch}, ConverterParameter=Dashboard, Mode=OneWay}"
-                                     Command="{Binding NavigateCommand}" CommandParameter="{x:Static vm:NavPage.Dashboard}" />
-                        <RadioButton Style="{StaticResource NavItemButtonStyle}" Content="{DynamicResource Nav.Components}"
-                                     IsChecked="{Binding SelectedPage, Converter={StaticResource EnumMatch}, ConverterParameter=Components, Mode=OneWay}"
-                                     Command="{Binding NavigateCommand}" CommandParameter="{x:Static vm:NavPage.Components}" />
-                        <RadioButton Style="{StaticResource NavItemButtonStyle}" Content="{DynamicResource Nav.PowerFlow}"
-                                     IsChecked="{Binding SelectedPage, Converter={StaticResource EnumMatch}, ConverterParameter=PowerFlow, Mode=OneWay}"
-                                     Command="{Binding NavigateCommand}" CommandParameter="{x:Static vm:NavPage.PowerFlow}" />
-                        <RadioButton Style="{StaticResource NavItemButtonStyle}" Content="{DynamicResource Nav.Applications}"
-                                     IsChecked="{Binding SelectedPage, Converter={StaticResource EnumMatch}, ConverterParameter=Applications, Mode=OneWay}"
-                                     Command="{Binding NavigateCommand}" CommandParameter="{x:Static vm:NavPage.Applications}" />
-                        <RadioButton Style="{StaticResource NavItemButtonStyle}" Content="{DynamicResource Nav.Timeline}"
-                                     IsChecked="{Binding SelectedPage, Converter={StaticResource EnumMatch}, ConverterParameter=Timeline, Mode=OneWay}"
-                                     Command="{Binding NavigateCommand}" CommandParameter="{x:Static vm:NavPage.Timeline}" />
-                        <RadioButton Style="{StaticResource NavItemButtonStyle}" Content="{DynamicResource Nav.Billing}"
+                        <!-- 1. Tổng quan -->
+                        <RadioButton Style="{StaticResource NavItemButtonStyle}"
+                                     ToolTip="{DynamicResource Nav.Overview}"
+                                     IsChecked="{Binding SelectedPage, Converter={StaticResource EnumMatch}, ConverterParameter=Overview, Mode=OneWay}"
+                                     Command="{Binding NavigateCommand}" CommandParameter="{x:Static vm:NavPage.Overview}">
+                            <StackPanel Orientation="Horizontal">
+                                <Path Data="M 2,9 L 9,2 L 16,9 V 16 H 11 V 11 H 7 V 16 H 2 Z"
+                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
+                                      StrokeThickness="1.7" StrokeLineJoin="Round" Width="18" Height="18" Stretch="Uniform" />
+                                <TextBlock Text="{DynamicResource Nav.Overview}" Margin="12,0,0,0" VerticalAlignment="Center"
+                                           Visibility="{Binding IsSidebarCollapsed, Converter={StaticResource BoolVis}, ConverterParameter=Invert}" />
+                            </StackPanel>
+                        </RadioButton>
+
+                        <!-- 2. Thiết bị -->
+                        <RadioButton Style="{StaticResource NavItemButtonStyle}"
+                                     ToolTip="{DynamicResource Nav.Devices}"
+                                     IsChecked="{Binding SelectedPage, Converter={StaticResource EnumMatch}, ConverterParameter=Devices, Mode=OneWay}"
+                                     Command="{Binding NavigateCommand}" CommandParameter="{x:Static vm:NavPage.Devices}">
+                            <StackPanel Orientation="Horizontal">
+                                <Path Data="M 5,5 H 13 V 13 H 5 Z M 7,1 V 5 M 11,1 V 5 M 7,13 V 17 M 11,13 V 17 M 1,7 H 5 M 1,11 H 5 M 13,7 H 17 M 13,11 H 17"
+                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
+                                      StrokeThickness="1.6" StrokeLineJoin="Round" Width="18" Height="18" Stretch="Uniform" />
+                                <TextBlock Text="{DynamicResource Nav.Devices}" Margin="12,0,0,0" VerticalAlignment="Center"
+                                           Visibility="{Binding IsSidebarCollapsed, Converter={StaticResource BoolVis}, ConverterParameter=Invert}" />
+                            </StackPanel>
+                        </RadioButton>
+
+                        <!-- 3. Lịch sử -->
+                        <RadioButton Style="{StaticResource NavItemButtonStyle}"
+                                     ToolTip="{DynamicResource Nav.History}"
+                                     IsChecked="{Binding SelectedPage, Converter={StaticResource EnumMatch}, ConverterParameter=History, Mode=OneWay}"
+                                     Command="{Binding NavigateCommand}" CommandParameter="{x:Static vm:NavPage.History}">
+                            <StackPanel Orientation="Horizontal">
+                                <Path Data="M 2,14 L 6,9 L 10,11 L 16,4 M 2,16 H 16"
+                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
+                                      StrokeThickness="1.7" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                      Width="18" Height="18" Stretch="Uniform" />
+                                <TextBlock Text="{DynamicResource Nav.History}" Margin="12,0,0,0" VerticalAlignment="Center"
+                                           Visibility="{Binding IsSidebarCollapsed, Converter={StaticResource BoolVis}, ConverterParameter=Invert}" />
+                            </StackPanel>
+                        </RadioButton>
+
+                        <!-- 4. Tiền điện -->
+                        <RadioButton Style="{StaticResource NavItemButtonStyle}"
+                                     ToolTip="{DynamicResource Nav.Billing}"
                                      IsChecked="{Binding SelectedPage, Converter={StaticResource EnumMatch}, ConverterParameter=Billing, Mode=OneWay}"
-                                     Command="{Binding NavigateCommand}" CommandParameter="{x:Static vm:NavPage.Billing}" />
-                        <RadioButton Style="{StaticResource NavItemButtonStyle}" Content="{DynamicResource Nav.TariffManager}"
-                                     IsChecked="{Binding SelectedPage, Converter={StaticResource EnumMatch}, ConverterParameter=TariffManager, Mode=OneWay}"
-                                     Command="{Binding NavigateCommand}" CommandParameter="{x:Static vm:NavPage.TariffManager}" />
-                        <RadioButton Style="{StaticResource NavItemButtonStyle}" Content="{DynamicResource Nav.ForecastSimulator}"
-                                     IsChecked="{Binding SelectedPage, Converter={StaticResource EnumMatch}, ConverterParameter=ForecastSimulator, Mode=OneWay}"
-                                     Command="{Binding NavigateCommand}" CommandParameter="{x:Static vm:NavPage.ForecastSimulator}" />
-                        <RadioButton Style="{StaticResource NavItemButtonStyle}" Content="{DynamicResource Nav.SmartMeters}"
-                                     IsChecked="{Binding SelectedPage, Converter={StaticResource EnumMatch}, ConverterParameter=SmartMeters, Mode=OneWay}"
-                                     Command="{Binding NavigateCommand}" CommandParameter="{x:Static vm:NavPage.SmartMeters}" />
-                        <RadioButton Style="{StaticResource NavItemButtonStyle}" Content="{DynamicResource Nav.Calibration}"
-                                     IsChecked="{Binding SelectedPage, Converter={StaticResource EnumMatch}, ConverterParameter=Calibration, Mode=OneWay}"
-                                     Command="{Binding NavigateCommand}" CommandParameter="{x:Static vm:NavPage.Calibration}" />
-                        <RadioButton Style="{StaticResource NavItemButtonStyle}" Content="{DynamicResource Nav.Insights}"
-                                     IsChecked="{Binding SelectedPage, Converter={StaticResource EnumMatch}, ConverterParameter=Insights, Mode=OneWay}"
-                                     Command="{Binding NavigateCommand}" CommandParameter="{x:Static vm:NavPage.Insights}" />
-                        <RadioButton Style="{StaticResource NavItemButtonStyle}" Content="{DynamicResource Nav.BudgetsAlerts}"
-                                     IsChecked="{Binding SelectedPage, Converter={StaticResource EnumMatch}, ConverterParameter=BudgetsAlerts, Mode=OneWay}"
-                                     Command="{Binding NavigateCommand}" CommandParameter="{x:Static vm:NavPage.BudgetsAlerts}" />
-                        <RadioButton Style="{StaticResource NavItemButtonStyle}" Content="{DynamicResource Nav.Diagnostics}"
-                                     IsChecked="{Binding SelectedPage, Converter={StaticResource EnumMatch}, ConverterParameter=Diagnostics, Mode=OneWay}"
-                                     Command="{Binding NavigateCommand}" CommandParameter="{x:Static vm:NavPage.Diagnostics}" />
-                        <RadioButton Style="{StaticResource NavItemButtonStyle}" Content="{DynamicResource Nav.Settings}"
+                                     Command="{Binding NavigateCommand}" CommandParameter="{x:Static vm:NavPage.Billing}">
+                            <StackPanel Orientation="Horizontal">
+                                <Path Data="M 10,1 L 3,10 H 9 L 8,17 L 15,8 H 9 Z"
+                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
+                                      StrokeThickness="1.7" StrokeLineJoin="Round" Width="18" Height="18" Stretch="Uniform" />
+                                <TextBlock Text="{DynamicResource Nav.Billing}" Margin="12,0,0,0" VerticalAlignment="Center"
+                                           Visibility="{Binding IsSidebarCollapsed, Converter={StaticResource BoolVis}, ConverterParameter=Invert}" />
+                            </StackPanel>
+                        </RadioButton>
+
+                        <!-- 5. Cài đặt -->
+                        <RadioButton Style="{StaticResource NavItemButtonStyle}"
+                                     ToolTip="{DynamicResource Nav.Settings}"
                                      IsChecked="{Binding SelectedPage, Converter={StaticResource EnumMatch}, ConverterParameter=Settings, Mode=OneWay}"
-                                     Command="{Binding NavigateCommand}" CommandParameter="{x:Static vm:NavPage.Settings}" />
+                                     Command="{Binding NavigateCommand}" CommandParameter="{x:Static vm:NavPage.Settings}">
+                            <StackPanel Orientation="Horizontal">
+                                <Path Data="M 9,6 A 3,3 0 1 0 9,12 A 3,3 0 1 0 9,6 Z M 9,1 V 3 M 9,15 V 17 M 1,9 H 3 M 15,9 H 17 M 3.3,3.3 L 4.8,4.8 M 13.2,13.2 L 14.7,14.7 M 14.7,3.3 L 13.2,4.8 M 4.8,13.2 L 3.3,14.7"
+                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
+                                      StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                      Width="18" Height="18" Stretch="Uniform" />
+                                <TextBlock Text="{DynamicResource Nav.Settings}" Margin="12,0,0,0" VerticalAlignment="Center"
+                                           Visibility="{Binding IsSidebarCollapsed, Converter={StaticResource BoolVis}, ConverterParameter=Invert}" />
+                            </StackPanel>
+                        </RadioButton>
                     </StackPanel>
                 </ScrollViewer>
             </DockPanel>
@@ -134,19 +211,61 @@
             <Border Style="{StaticResource GlassCardStyle}" Padding="14,9" Margin="0,0,0,14">
                 <DockPanel>
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <TextBlock Text="{Binding StatusBannerText}" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
+                        <TextBlock Text="{Binding StatusBannerText}" FontWeight="SemiBold"
+                                   Typography.NumeralAlignment="Tabular"
+                                   Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
                         <Border Background="{DynamicResource AccentSoftBrush}" CornerRadius="8" Padding="8,2" Margin="10,0,0,0"
                                 Visibility="{Binding IsFullscreenGameReduced, Converter={StaticResource BoolVis}}">
-                            <TextBlock Text="Game Mode: Reduced FX" FontSize="11" Foreground="{DynamicResource AccentTealBrush}" />
+                            <TextBlock Text="{DynamicResource TopBar.GameModeReduced}" FontSize="11" Foreground="{DynamicResource AccentEmeraldBrush}" />
                         </Border>
                     </StackPanel>
+
                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right">
+                        <!-- Simple / Advanced Segmented Toggle -->
+                        <Border Background="{DynamicResource GlassElevatedBrush}"
+                                BorderBrush="{DynamicResource GlassBorderBrush}"
+                                BorderThickness="1"
+                                CornerRadius="9"
+                                Padding="3"
+                                Margin="0,0,10,0"
+                                ToolTip="{DynamicResource Mode.ToggleTooltip}">
+                            <StackPanel Orientation="Horizontal">
+                                <RadioButton Style="{StaticResource SegmentedButtonStyle}"
+                                             Content="{DynamicResource Mode.Simple}"
+                                             IsChecked="{Binding IsAdvancedMode, Converter={StaticResource BoolInvert}, Mode=OneWay}"
+                                             Command="{Binding SetSimpleModeCommand}" />
+                                <RadioButton Style="{StaticResource SegmentedButtonStyle}"
+                                             Content="{DynamicResource Mode.Advanced}"
+                                             IsChecked="{Binding IsAdvancedMode, Mode=OneWay}"
+                                             Command="{Binding SetAdvancedModeCommand}" />
+                            </StackPanel>
+                        </Border>
+
                         <Button Content="{DynamicResource Common.MiniMonitor}" Style="{StaticResource GlassButtonStyle}"
                                 Command="{Binding ToggleMiniMonitorCommand}" Margin="0,0,8,0" />
                         <Button Content="VI / EN" Style="{StaticResource GlassButtonStyle}"
+                                ToolTip="{DynamicResource TopBar.ToggleLanguageTooltip}"
                                 Command="{Binding QuickToggleLanguageCommand}" Margin="0,0,8,0" />
-                        <Button Content="☀ / ☾" Style="{StaticResource GlassButtonStyle}"
-                                Command="{Binding QuickToggleThemeCommand}" />
+                        <Button Style="{StaticResource GlassButtonStyle}"
+                                MinWidth="62"
+                                Padding="11,7"
+                                ToolTip="{DynamicResource TopBar.ToggleThemeTooltip}"
+                                Command="{Binding QuickToggleThemeCommand}">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Center">
+                                <Path Data="M 7,3.5 A 3.5,3.5 0 1 0 7,10.5 A 3.5,3.5 0 1 0 7,3.5 Z M 7,0.8 V 2.2 M 7,11.8 V 13.2 M 0.8,7 H 2.2 M 11.8,7 H 13.2 M 2.6,2.6 L 3.6,3.6 M 10.4,10.4 L 11.4,11.4 M 11.4,2.6 L 10.4,3.6 M 3.6,10.4 L 2.6,11.4"
+                                      Stroke="{DynamicResource TextPrimaryBrush}"
+                                      StrokeThickness="1.35"
+                                      StrokeStartLineCap="Round"
+                                      StrokeEndLineCap="Round"
+                                      Width="14" Height="14" Stretch="Uniform"
+                                      VerticalAlignment="Center" />
+                                <TextBlock Text=" / " Foreground="{DynamicResource TextMutedBrush}" FontSize="12" VerticalAlignment="Center" />
+                                <Path Data="M 9.5,2 A 5.2,5.2 0 1 0 12.2,10.8 A 4.1,4.1 0 1 1 9.5,2 Z"
+                                      Fill="{DynamicResource TextPrimaryBrush}"
+                                      Width="12" Height="12" Stretch="Uniform"
+                                      VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
                     </StackPanel>
                 </DockPanel>
             </Border>
@@ -163,20 +282,22 @@
                           Margin="0,0,4,4">
                 <ItemsControl.ItemTemplate>
                     <DataTemplate>
-                        <Border Background="{DynamicResource GlassElevatedBrush}"
+                        <Border Background="{DynamicResource GlassPopupBrush}"
                                 BorderBrush="{Binding Severity, Converter={StaticResource SevBrush}}"
                                 BorderThickness="1.5"
                                 CornerRadius="12"
                                 Padding="12"
                                 Margin="0,6,0,0">
                             <DockPanel>
-                                <Button DockPanel.Dock="Right" Content="×" Padding="6,1" VerticalAlignment="Top"
+                                <Button DockPanel.Dock="Right" Content="×" Padding="6,2" VerticalAlignment="Top"
                                         Style="{StaticResource GlassButtonStyle}"
                                         Command="{Binding DataContext.DismissToastCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                         CommandParameter="{Binding Id}" />
                                 <StackPanel Margin="0,0,8,0">
-                                    <TextBlock Text="{Binding Title}" FontWeight="Bold" FontSize="12.5" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" />
-                                    <TextBlock Text="{Binding Message}" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                                    <TextBlock Text="{Binding Title}" FontWeight="Bold" FontSize="12.5"
+                                               Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" />
+                                    <TextBlock Text="{Binding Message}" FontSize="12"
+                                               Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,3,0,0" />
                                 </StackPanel>
                             </DockPanel>
                         </Border>

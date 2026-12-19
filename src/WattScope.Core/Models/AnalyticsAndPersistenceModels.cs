@@ -64,7 +64,13 @@ public sealed record ForecastResult(
     decimal ProjectedYearCostIncVatVnd,
     int DaysElapsed,
     int DaysInCycle,
-    string TrendSummary);
+    string TrendSummary)
+{
+    public double ValidTelemetryHours { get; init; } = 0.0;
+    public int ValidTelemetryDays { get; init; } = 0;
+    public bool HasSufficientData { get; init; } = true;
+    public DateOnly? EffectiveStartDate { get; init; } = null;
+}
 
 public sealed record SimulationScenario(
     string Name,
@@ -106,3 +112,8 @@ public sealed record DatabaseIntegrityReport(
     string Detail,
     DateTimeOffset CheckedUtc,
     string? BackupRestoredPath = null);
+
+public sealed record TelemetryCoverageSummary(
+    double ValidActiveHours,
+    int ValidActiveDays,
+    DateOnly? FirstTelemetryDateInCycle);

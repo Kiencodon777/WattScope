@@ -11,7 +11,7 @@ public static class PipeConstants
     public const string BackgroundHostMutexName = @"Global\WattScope.BackgroundHost.Mutex";
     public const string WindowsServiceName = "WattScopeService";
     public const string WindowsServiceDisplayName = "WattScope PC Energy Monitor Service";
-    public const int MaxServerInstances = 1;
+    public const int MaxServerInstances = 4;
     public const int ConnectTimeoutMs = 2000;
 }
 

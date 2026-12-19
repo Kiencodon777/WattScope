@@ -489,11 +489,11 @@ public sealed partial class PowerBreakdownEstimator : IPowerEstimator
         var pPcAcWatts = pDcWatts > 0.0 ? pDcWatts / psuEta : 0.0;
 
         if (!config.Psu.IsUserConfigured &&
-            config.Psu.EfficiencyTier == PsuEfficiencyTier.Bronze80Plus &&
+            config.Psu.EfficiencyTier == PsuEfficiencyTier.Uncertified &&
             Math.Abs(config.Psu.RatedWatts - PsuEfficiencyModel.DefaultRatedWatts) < 0.1 &&
-            calibration is null)
+            calibration is not { SampleCount: > 0 })
         {
-            dedupNotes.Add("Using uncalibrated generic 550W 80 PLUS Bronze PSU efficiency curve assumption.");
+            dedupNotes.Add("Using uncalibrated generic 450W (~72% efficiency) PSU efficiency curve assumption.");
         }
 
         var activeMode = config.OperatingMode;
@@ -1192,7 +1192,7 @@ public sealed partial class PowerBreakdownEstimator : IPowerEstimator
         var weightedScore = active.Sum(s => s.Confidence.Score * s.PowerWatts!.Value) / totalW;
         var weightedMargin = active.Sum(s => s.Confidence.ErrorMarginPercent * s.PowerWatts!.Value) / totalW;
 
-        if (!config.Psu.IsUserConfigured && calibration is null)
+        if (!config.Psu.IsUserConfigured && calibration is not { SampleCount: > 0 })
         {
             weightedMargin = Math.Max(weightedMargin, 12.0);
         }
@@ -1205,9 +1205,9 @@ public sealed partial class PowerBreakdownEstimator : IPowerEstimator
             _ => ConfidenceLevel.None
         };
 
-        var assumptions = config.Psu.IsUserConfigured || calibration is not null
+        var assumptions = config.Psu.IsUserConfigured || calibration is { SampleCount: > 0 }
             ? $"PSU={config.Psu.ModelName} ({config.Psu.RatedWatts:F0}W {config.Psu.EfficiencyTier})"
-            : $"Generic uncalibrated {config.Psu.RatedWatts:F0}W 80 PLUS Bronze PSU assumption";
+            : $"Generic uncalibrated {config.Psu.RatedWatts:F0}W (~72% efficiency) PSU assumption";
 
         return new ConfidenceInfo(
             Math.Round(Math.Clamp(weightedScore, 0.0, 1.0), 3),

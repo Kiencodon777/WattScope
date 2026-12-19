@@ -23,8 +23,11 @@ public sealed class NamedPipeIpcServer : IWattScopeIpcServer
     };
 
     private readonly string _pipeName;
+    private readonly object _pipeCreateLock = new();
     private CancellationTokenSource? _cts;
     private Task? _listenTask;
+    private int _activeServerInstances;
+    private int _workerAclErrorCount;
     private bool _disposed;
 
     public NamedPipeIpcServer(string pipeName = PipeConstants.TelemetryPipeName)
@@ -33,21 +36,47 @@ public sealed class NamedPipeIpcServer : IWattScopeIpcServer
     }
 
     public string PipeName => _pipeName;
+    public int WorkerAclErrorCount => Volatile.Read(ref _workerAclErrorCount);
 
     public static PipeSecurity CreateDefaultPipeSecurity()
     {
         var security = new PipeSecurity();
 
+        var systemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+        var adminsSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+
+        // FullControl includes PipeAccessRights.CreateNewInstance (FILE_CREATE_PIPE_INSTANCE)
+        // so server workers 2..MaxServerInstances can be created under the same process identity.
         security.AddAccessRule(new PipeAccessRule(
-            new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
-            PipeAccessRights.ReadWrite,
+            systemSid,
+            PipeAccessRights.FullControl,
             AccessControlType.Allow));
 
         security.AddAccessRule(new PipeAccessRule(
-            new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
-            PipeAccessRights.ReadWrite,
+            adminsSid,
+            PipeAccessRights.FullControl,
             AccessControlType.Allow));
 
+        try
+        {
+            using var currentIdentity = WindowsIdentity.GetCurrent();
+            var currentUserSid = currentIdentity.User;
+            if (currentUserSid is not null &&
+                !currentUserSid.Equals(systemSid) &&
+                !currentUserSid.Equals(adminsSid))
+            {
+                security.AddAccessRule(new PipeAccessRule(
+                    currentUserSid,
+                    PipeAccessRights.FullControl,
+                    AccessControlType.Allow));
+            }
+        }
+        catch
+        {
+            // Ignore identity lookup failure on restricted tokens; SYSTEM/Admins rules still apply.
+        }
+
+        // Arbitrary authenticated users can connect & read/write, never create new server instances.
         security.AddAccessRule(new PipeAccessRule(
             new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null),
             PipeAccessRights.ReadWrite,
@@ -111,21 +140,32 @@ public sealed class NamedPipeIpcServer : IWattScopeIpcServer
     private async Task ListenLoopAsync(Func<IpcRequest, CancellationToken, Task<IpcResponse>> handler, CancellationToken ct)
     {
         var pipeSecurity = CreateDefaultPipeSecurity();
+        int workerCount = Math.Max(1, PipeConstants.MaxServerInstances);
 
+        var workers = new Task[workerCount];
+        for (int i = 0; i < workerCount; i++)
+        {
+            int workerId = i;
+            workers[i] = Task.Run(
+                () => AcceptWorkerLoopAsync(workerId, pipeSecurity, handler, ct),
+                CancellationToken.None);
+        }
+
+        await Task.WhenAll(workers).ConfigureAwait(false);
+    }
+
+    private async Task AcceptWorkerLoopAsync(
+        int workerId,
+        PipeSecurity pipeSecurity,
+        Func<IpcRequest, CancellationToken, Task<IpcResponse>> handler,
+        CancellationToken ct)
+    {
         while (!ct.IsCancellationRequested)
         {
             NamedPipeServerStream? server = null;
             try
             {
-                server = NamedPipeServerStreamAcl.Create(
-                    _pipeName,
-                    PipeDirection.InOut,
-                    PipeConstants.MaxServerInstances,
-                    PipeTransmissionMode.Byte,
-                    PipeOptions.Asynchronous,
-                    inBufferSize: 65536,
-                    outBufferSize: 65536,
-                    pipeSecurity);
+                server = CreatePipeServerStream(pipeSecurity);
 
                 await server.WaitForConnectionAsync(ct).ConfigureAwait(false);
                 await HandleClientSessionAsync(server, handler, ct).ConfigureAwait(false);
@@ -134,12 +174,29 @@ public sealed class NamedPipeIpcServer : IWattScopeIpcServer
             {
                 break;
             }
-            catch (Exception ex)
+            catch (UnauthorizedAccessException ex)
             {
-                Log.Warning(ex, "NamedPipeIpcServer accept/session error on pipe {PipeName}", _pipeName);
+                Interlocked.Increment(ref _workerAclErrorCount);
+                Log.Error(ex, "NamedPipeIpcServer worker {WorkerId} failed to create pipe instance on {PipeName} due to ACL/access error.", workerId, _pipeName);
                 try
                 {
-                    await Task.Delay(100, ct).ConfigureAwait(false);
+                    await Task.Delay(250, ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+            }
+            catch (IOException ex)
+            {
+                Log.Debug(ex, "NamedPipeIpcServer worker {WorkerId} client disconnected on pipe {PipeName}", workerId, _pipeName);
+            }
+            catch (Exception ex)
+            {
+                Log.Warning(ex, "NamedPipeIpcServer worker {WorkerId} accept/session error on pipe {PipeName}", workerId, _pipeName);
+                try
+                {
+                    await Task.Delay(50, ct).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
@@ -160,9 +217,77 @@ public sealed class NamedPipeIpcServer : IWattScopeIpcServer
                     catch
                     {
                     }
-                    await server.DisposeAsync().ConfigureAwait(false);
+
+                    try
+                    {
+                        await server.DisposeAsync().ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                    }
+                    finally
+                    {
+                        lock (_pipeCreateLock)
+                        {
+                            if (_activeServerInstances > 0)
+                            {
+                                _activeServerInstances--;
+                            }
+                        }
+                    }
                 }
             }
+        }
+    }
+
+    private NamedPipeServerStream CreatePipeServerStream(PipeSecurity pipeSecurity)
+    {
+        lock (_pipeCreateLock)
+        {
+            NamedPipeServerStream stream;
+            if (_activeServerInstances == 0)
+            {
+                try
+                {
+                    stream = NamedPipeServerStreamAcl.Create(
+                        _pipeName,
+                        PipeDirection.InOut,
+                        PipeConstants.MaxServerInstances,
+                        PipeTransmissionMode.Byte,
+                        PipeOptions.Asynchronous,
+                        inBufferSize: 65536,
+                        outBufferSize: 65536,
+                        pipeSecurity);
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    // Fallback if a kernel pipe handle already exists so subsequent instances inherit its DACL cleanly.
+                    stream = new NamedPipeServerStream(
+                        _pipeName,
+                        PipeDirection.InOut,
+                        PipeConstants.MaxServerInstances,
+                        PipeTransmissionMode.Byte,
+                        PipeOptions.Asynchronous,
+                        65536,
+                        65536);
+                }
+            }
+            else
+            {
+                // Windows rejects non-null PipeSecurity on instances 2..N of an existing pipe
+                // in non-elevated user mode; omitting PipeSecurity inherits the first instance's DACL.
+                stream = new NamedPipeServerStream(
+                    _pipeName,
+                    PipeDirection.InOut,
+                    PipeConstants.MaxServerInstances,
+                    PipeTransmissionMode.Byte,
+                    PipeOptions.Asynchronous,
+                    65536,
+                    65536);
+            }
+
+            _activeServerInstances++;
+            return stream;
         }
     }
 

@@ -22,24 +22,45 @@ namespace WattScope.UI;
 
 public partial class App : Application
 {
+    private const string SingleInstanceMutexName = @"Local\WattScope.UI.SingleInstance";
+    private const string ActivateEventName = @"Local\WattScope.UI.ActivateEvent";
+
     private ServiceProvider? _services;
     private TaskbarIcon? _trayIcon;
     private MainWindow? _mainWindow;
     private MiniMonitorWindow? _miniWindow;
     private Mutex? _uiSingleInstanceMutex;
+    private EventWaitHandle? _activateEvent;
+    private CancellationTokenSource? _activationListenerCts;
     private bool _isExiting;
 
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
 
-        _uiSingleInstanceMutex = new Mutex(initiallyOwned: true, name: @"Local\WattScope.UI.SingleInstance", out bool createdNew);
+        bool startMinimized = e.Args.Any(a => string.Equals(a, "--minimized", StringComparison.OrdinalIgnoreCase));
+
+        _uiSingleInstanceMutex = new Mutex(initiallyOwned: true, name: SingleInstanceMutexName, out bool createdNew);
         if (!createdNew)
         {
-            MessageBox.Show("WattScope is already running (check your System Tray).", "WattScope", MessageBoxButton.OK, MessageBoxImage.Information);
+            if (!startMinimized)
+            {
+                try
+                {
+                    using var evt = EventWaitHandle.OpenExisting(ActivateEventName);
+                    evt.Set();
+                }
+                catch
+                {
+                }
+            }
             Shutdown();
             return;
         }
+
+        _activateEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ActivateEventName);
+        _activationListenerCts = new CancellationTokenSource();
+        StartSingleInstanceActivationListener(_activationListenerCts.Token);
 
         var logsDir = WattScopePaths.ResolveLogsDirectory();
         Directory.CreateDirectory(logsDir);
@@ -57,29 +78,47 @@ public partial class App : Application
         _services = services.BuildServiceProvider();
 
         var store = _services.GetRequiredService<AppStateStore>();
-        await store.InitializeAsync();
+        await store.InitializeAsync(startUiActive: !startMinimized);
 
-        var mainVm = _services.GetRequiredService<MainViewModel>();
-        _mainWindow = _services.GetRequiredService<MainWindow>();
-        _miniWindow = _services.GetRequiredService<MiniMonitorWindow>();
+        InitializeTrayIcon(store, _services.GetRequiredService<LocalizationService>());
 
-        mainVm.ToggleMiniMonitorRequested += (_, _) => ToggleMiniMonitor();
-        var miniVm = _services.GetRequiredService<MiniMonitorViewModel>();
-        miniVm.ExpandMainRequested += (_, _) => ShowMainWindow();
-        miniVm.HideMiniRequested += (_, _) => _miniWindow?.Hide();
-
-        InitializeTrayIcon(store, _services.GetRequiredService<LocalizationService>(), mainVm);
-
-        bool startMinimized = e.Args.Any(a => string.Equals(a, "--minimized", StringComparison.OrdinalIgnoreCase));
         if (!startMinimized)
         {
-            _mainWindow.Show();
+            if (!store.Settings.FirstRunCompleted && !store.WasMigratedFromV1)
+            {
+                var firstRun = _services.GetRequiredService<FirstRunWindow>();
+                firstRun.ShowDialog();
+            }
+
+            ShowMainWindow();
         }
 
         if (store.Settings.ShowMiniMonitor)
         {
-            _miniWindow.Show();
+            ShowMiniMonitor();
         }
+
+        SyncUiPollingState();
+    }
+
+    private void StartSingleInstanceActivationListener(CancellationToken ct)
+    {
+        _ = Task.Run(() =>
+        {
+            WaitHandle[] handles = [_activateEvent!, ct.WaitHandle];
+            while (!ct.IsCancellationRequested)
+            {
+                int signaled = WaitHandle.WaitAny(handles);
+                if (signaled == 0)
+                {
+                    Dispatcher.BeginInvoke((Action)ShowMainWindow);
+                }
+                else
+                {
+                    break;
+                }
+            }
+        }, ct);
     }
 
     private void ConfigureServices(IServiceCollection services)
@@ -126,51 +165,43 @@ public partial class App : Application
         services.AddSingleton<BackgroundHostLauncher>();
         services.AddSingleton<AppStateStore>();
 
-        // 14 Page ViewModels + Main + MiniMonitor
-        services.AddSingleton<DashboardViewModel>();
-        services.AddSingleton<ComponentsViewModel>();
-        services.AddSingleton<PowerFlowViewModel>();
-        services.AddSingleton<ApplicationsViewModel>();
-        services.AddSingleton<TimelineViewModel>();
-        services.AddSingleton<BillingViewModel>();
-        services.AddSingleton<TariffManagerViewModel>();
-        services.AddSingleton<ForecastSimulatorViewModel>();
-        services.AddSingleton<SmartMetersViewModel>();
-        services.AddSingleton<CalibrationViewModel>();
-        services.AddSingleton<InsightsViewModel>();
-        services.AddSingleton<BudgetsAlertsViewModel>();
-        services.AddSingleton<DiagnosticsViewModel>();
-        services.AddSingleton<SettingsViewModel>();
-        services.AddSingleton<MainViewModel>();
-        services.AddSingleton<MiniMonitorViewModel>();
+        // Transient MainWindow + 5 Primary Page VMs + FirstRunWindow so closing UI frees WPF visual tree & RAM
+        services.AddTransient<OverviewViewModel>();
+        services.AddTransient<DevicesViewModel>();
+        services.AddTransient<HistoryViewModel>();
+        services.AddTransient<BillingPageViewModel>();
+        services.AddTransient<SettingsViewModel>();
+        services.AddTransient<MainViewModel>();
+        services.AddTransient<MainWindow>();
 
-        services.AddSingleton<MainWindow>();
-        services.AddSingleton<MiniMonitorWindow>();
+        services.AddTransient<FirstRunViewModel>();
+        services.AddTransient<FirstRunWindow>();
+
+        services.AddTransient<MiniMonitorViewModel>();
+        services.AddTransient<MiniMonitorWindow>();
     }
 
-    private void InitializeTrayIcon(AppStateStore store, LocalizationService loc, MainViewModel mainVm)
+    private void InitializeTrayIcon(AppStateStore store, LocalizationService loc)
     {
         var menu = new ContextMenu();
 
-        var showItem = new MenuItem { Header = loc.Get("Tray.ShowHide") };
-        showItem.Click += (_, _) => ToggleMainWindow();
+        var openItem = new MenuItem { Header = loc.Get("Tray.OpenUi") };
+        openItem.Click += (_, _) => ShowMainWindow();
 
         var todayItem = new MenuItem { Header = loc.Get("Tray.ViewTodayStats") };
-        todayItem.Click += (_, _) =>
-        {
-            ShowMainWindow();
-            mainVm.NavigateCommand.Execute(NavPage.Timeline);
-        };
+        todayItem.Click += (_, _) => ShowMainWindow(NavPage.History);
 
         var miniItem = new MenuItem { Header = loc.Get("Tray.ToggleMini") };
         miniItem.Click += (_, _) => ToggleMiniMonitor();
 
         var samplingMenu = new MenuItem { Header = loc.Get("Tray.Sampling") };
+        var samplingItems = new List<(SamplingPolicy Policy, MenuItem Item)>();
         foreach (var policy in Enum.GetValues<SamplingPolicy>())
         {
-            var pItem = new MenuItem { Header = policy.ToString() };
+            var pItem = new MenuItem { Header = loc.LocalizeSamplingPolicy(policy) };
             pItem.Click += async (_, _) => await store.SetSamplingPolicyAsync(policy);
             samplingMenu.Items.Add(pItem);
+            samplingItems.Add((policy, pItem));
         }
 
         var pauseItem = new MenuItem
@@ -190,17 +221,16 @@ public partial class App : Application
         var tariffItem = new MenuItem { Header = loc.Get("Tray.CheckTariff") };
         tariffItem.Click += async (_, _) => await store.CheckTariffFromTrayAsync();
 
+        var closeUiItem = new MenuItem { Header = loc.Get("Tray.CloseUiKeepBg") };
+        closeUiItem.Click += (_, _) => UnloadMainWindow();
+
+        var exitKeepBgItem = new MenuItem { Header = loc.Get("Tray.Exit") };
+        exitKeepBgItem.Click += (_, _) => ExitApplication(stopCollector: false);
+
         var stopServiceItem = new MenuItem { Header = loc.Get("Tray.StopService") };
-        stopServiceItem.Click += async (_, _) =>
-        {
-            await store.StopMonitoringServiceAsync();
-            ExitApplication();
-        };
+        stopServiceItem.Click += (_, _) => ExitApplication(stopCollector: true);
 
-        var exitItem = new MenuItem { Header = loc.Get("Tray.Exit") };
-        exitItem.Click += (_, _) => ExitApplication();
-
-        menu.Items.Add(showItem);
+        menu.Items.Add(openItem);
         menu.Items.Add(todayItem);
         menu.Items.Add(miniItem);
         menu.Items.Add(samplingMenu);
@@ -209,66 +239,86 @@ public partial class App : Application
         menu.Items.Add(resumeItem);
         menu.Items.Add(tariffItem);
         menu.Items.Add(new Separator());
+        menu.Items.Add(closeUiItem);
+        menu.Items.Add(exitKeepBgItem);
         menu.Items.Add(stopServiceItem);
-        menu.Items.Add(exitItem);
 
         _trayIcon = new TaskbarIcon
         {
             Icon = TrayIconGenerator.CreateWattScopeTrayIcon(),
-            ToolTipText = "WattScope – PC Energy Monitor",
-            ContextMenu = menu
+            ToolTipText = store.TrayTooltipText,
+            ContextMenu = menu,
+            MenuActivation = H.NotifyIcon.Core.PopupActivationMode.RightClick,
+            NoLeftClickDelay = true
         };
         _trayIcon.TrayMouseDoubleClick += (_, _) => ShowMainWindow();
+        _trayIcon.ForceCreate(enablesEfficiencyMode: false);
 
         loc.LanguageChanged += (_, _) =>
         {
             Dispatcher.BeginInvoke(() =>
             {
-                showItem.Header = loc.Get("Tray.ShowHide");
+                openItem.Header = loc.Get("Tray.OpenUi");
                 todayItem.Header = loc.Get("Tray.ViewTodayStats");
                 miniItem.Header = loc.Get("Tray.ToggleMini");
                 samplingMenu.Header = loc.Get("Tray.Sampling");
+                foreach (var (policy, item) in samplingItems)
+                {
+                    item.Header = loc.LocalizeSamplingPolicy(policy);
+                }
                 pauseItem.Header = loc.Get("Tray.PauseMonitoring");
                 resumeItem.Header = loc.Get("Tray.ResumeMonitoring");
                 tariffItem.Header = loc.Get("Tray.CheckTariff");
+                closeUiItem.Header = loc.Get("Tray.CloseUiKeepBg");
+                exitKeepBgItem.Header = loc.Get("Tray.Exit");
                 stopServiceItem.Header = loc.Get("Tray.StopService");
-                exitItem.Header = loc.Get("Tray.Exit");
             });
         };
 
-        store.SnapshotUpdated += (_, _) =>
+        store.TrayStatusUpdated += (_, _) =>
         {
             Dispatcher.BeginInvoke(() =>
             {
-                pauseItem.IsEnabled = !store.IsMonitoringPaused;
+                pauseItem.IsEnabled = !store.IsMonitoringPaused && !store.IsServiceStopped;
                 resumeItem.IsEnabled = store.IsMonitoringPaused;
-
-                if (_trayIcon is null)
+                if (_trayIcon is not null)
                 {
-                    return;
+                    _trayIcon.ToolTipText = store.TrayTooltipText;
                 }
-
-                if (store.CurrentSnapshot is null)
-                {
-                    _trayIcon.ToolTipText = store.IsMonitoringPaused
-                        ? "WattScope – PC Energy Monitor (Paused)"
-                        : "WattScope – PC Energy Monitor";
-                    return;
-                }
-
-                var s = store.CurrentSnapshot;
-                var pausedSuffix = store.IsMonitoringPaused ? " (Paused)" : string.Empty;
-                _trayIcon.ToolTipText = $"WattScope{pausedSuffix}: {s.Breakdown.PTotalWatts:F1} W | {s.TodayEnergyKwh:F3} kWh ({s.TodayCostVnd:N0} VNĐ)";
             });
         };
     }
 
-    private void ShowMainWindow()
+    private void ShowMainWindow() => ShowMainWindow(null);
+
+    private void ShowMainWindow(NavPage? navigateTo)
     {
-        if (_mainWindow is null)
+        if (_services is null || _isExiting)
         {
             return;
         }
+
+        if (_mainWindow is null)
+        {
+            _mainWindow = _services.GetRequiredService<MainWindow>();
+            if (_mainWindow.DataContext is MainViewModel vm)
+            {
+                vm.ToggleMiniMonitorRequested += (_, _) => ToggleMiniMonitor();
+            }
+
+            _mainWindow.Closed += (_, _) =>
+            {
+                _mainWindow = null;
+                _services?.GetRequiredService<AppStateStore>().ClearLiveVisualCache();
+                SyncUiPollingState();
+            };
+        }
+
+        if (navigateTo.HasValue && _mainWindow.DataContext is MainViewModel mainVm)
+        {
+            mainVm.NavigateCommand.Execute(navigateTo.Value);
+        }
+
         if (!_mainWindow.IsVisible)
         {
             _mainWindow.Show();
@@ -277,42 +327,92 @@ public partial class App : Application
         {
             _mainWindow.WindowState = WindowState.Normal;
         }
+
         _mainWindow.Activate();
+        SyncUiPollingState();
     }
 
-    private void ToggleMainWindow()
+    public void RequestUnloadMainWindow() => UnloadMainWindow();
+
+    public void RequestExitKeepBackground() => ExitApplication(stopCollector: false);
+
+    public void RequestStopMonitoringAndExit() => ExitApplication(stopCollector: true);
+
+    private void UnloadMainWindow()
     {
-        if (_mainWindow is null)
+        if (_mainWindow is not null)
+        {
+            _mainWindow.AllowRealClose = true;
+            _mainWindow.Close();
+            _mainWindow = null;
+        }
+        _services?.GetRequiredService<AppStateStore>().ClearLiveVisualCache();
+        SyncUiPollingState();
+    }
+
+    private void ShowMiniMonitor()
+    {
+        if (_services is null || _isExiting)
         {
             return;
         }
-        if (_mainWindow.IsVisible)
+
+        if (_miniWindow is null)
         {
-            _mainWindow.Hide();
+            _miniWindow = _services.GetRequiredService<MiniMonitorWindow>();
+            if (_miniWindow.DataContext is MiniMonitorViewModel miniVm)
+            {
+                miniVm.ExpandMainRequested += (_, _) => ShowMainWindow();
+                miniVm.HideMiniRequested += (_, _) => HideMiniMonitor();
+            }
+            _miniWindow.Closed += (_, _) =>
+            {
+                _miniWindow = null;
+                SyncUiPollingState();
+            };
         }
-        else
+
+        if (!_miniWindow.IsVisible)
         {
-            ShowMainWindow();
+            _miniWindow.Show();
         }
+        SyncUiPollingState();
+    }
+
+    private void HideMiniMonitor()
+    {
+        if (_miniWindow is not null)
+        {
+            _miniWindow.Close();
+            _miniWindow = null;
+        }
+        SyncUiPollingState();
     }
 
     private void ToggleMiniMonitor()
     {
-        if (_miniWindow is null)
+        if (_miniWindow is { IsVisible: true })
         {
-            return;
-        }
-        if (_miniWindow.IsVisible)
-        {
-            _miniWindow.Hide();
+            HideMiniMonitor();
         }
         else
         {
-            _miniWindow.Show();
+            ShowMiniMonitor();
         }
     }
 
-    private async void ExitApplication()
+    private void SyncUiPollingState()
+    {
+        if (_services is null)
+        {
+            return;
+        }
+
+        bool anyVisible = (_mainWindow is { IsVisible: true }) || (_miniWindow is { IsVisible: true });
+        _services.GetRequiredService<AppStateStore>().SetUiActive(anyVisible);
+    }
+
+    private async void ExitApplication(bool stopCollector)
     {
         if (_isExiting)
         {
@@ -320,18 +420,45 @@ public partial class App : Application
         }
         _isExiting = true;
 
+        try
+        {
+            _activationListenerCts?.Cancel();
+        }
+        catch
+        {
+        }
+
+        if (stopCollector && _services is not null)
+        {
+            try
+            {
+                await _services.GetRequiredService<AppStateStore>().StopMonitoringServiceAsync();
+            }
+            catch
+            {
+            }
+        }
+
         if (_mainWindow is not null)
         {
             _mainWindow.AllowRealClose = true;
             _mainWindow.Close();
+            _mainWindow = null;
         }
-        _miniWindow?.Close();
+        if (_miniWindow is not null)
+        {
+            _miniWindow.Close();
+            _miniWindow = null;
+        }
+
         _trayIcon?.Dispose();
+        _trayIcon = null;
 
         if (_services is not null)
         {
             await _services.DisposeAsync();
         }
+        _activateEvent?.Dispose();
         _uiSingleInstanceMutex?.Dispose();
         await Log.CloseAndFlushAsync();
         Shutdown();
@@ -339,8 +466,11 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        _activationListenerCts?.Cancel();
+        _activationListenerCts?.Dispose();
         _trayIcon?.Dispose();
         _services?.Dispose();
+        _activateEvent?.Dispose();
         _uiSingleInstanceMutex?.Dispose();
         base.OnExit(e);
     }

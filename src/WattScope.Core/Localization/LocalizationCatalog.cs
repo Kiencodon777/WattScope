@@ -55,7 +55,7 @@ public static class LocalizationCatalog
         [LocalizationKeys.MeasurementUnavailable] = "Không khả dụng",
         [LocalizationKeys.TariffReferenceSeedBadge] = "Bản tham chiếu nội bộ — Chưa xác minh web (NOT VERIFIED)",
         [LocalizationKeys.TariffVerifiedBadge] = "Đã xác minh từ nguồn chính thức",
-        [LocalizationKeys.PsuUncalibratedBanner] = "Đang dùng đường cong PSU mặc định (550W 80 PLUS Bronze) chưa hiệu chỉnh"
+        [LocalizationKeys.PsuUncalibratedBanner] = "Đang dùng đường cong PSU mặc định (Generic 450W, giả định ~72%) chưa hiệu chỉnh"
     };
 
     private static readonly Dictionary<string, string> EnUs = new(StringComparer.Ordinal)
@@ -82,7 +82,7 @@ public static class LocalizationCatalog
         [LocalizationKeys.MeasurementUnavailable] = "Unavailable",
         [LocalizationKeys.TariffReferenceSeedBadge] = "Reference Seed — Live Web Verification Pending (NOT VERIFIED)",
         [LocalizationKeys.TariffVerifiedBadge] = "Verified from Official Source",
-        [LocalizationKeys.PsuUncalibratedBanner] = "Using uncalibrated generic 550W 80 PLUS Bronze PSU curve assumption"
+        [LocalizationKeys.PsuUncalibratedBanner] = "Using uncalibrated generic 450W (~72% efficiency) PSU curve assumption"
     };
 
     public static string Get(string key, string language = "vi-VN")

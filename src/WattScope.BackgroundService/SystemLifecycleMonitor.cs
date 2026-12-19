@@ -34,6 +34,8 @@ public sealed class SystemLifecycleMonitor : IDisposable
     private static readonly Guid GuidDevInterfaceHid = new("4D1E55B2-F16F-11CF-88CB-001111000030");
     private static readonly Guid GuidDevInterfaceUsbDevice = new("A5DCBF10-6530-11D2-901F-00C04FB951ED");
 
+    private const int DeviceChangeDebounceMs = 2500;
+
     private readonly object _sync = new();
     private readonly List<IntPtr> _deviceNotifyHandles = [];
     private readonly string _windowClassName = "WattScopeHiddenLifecycle_" + Guid.NewGuid().ToString("N");
@@ -312,7 +314,7 @@ public sealed class SystemLifecycleMonitor : IDisposable
                 }
             }, null, Timeout.Infinite, Timeout.Infinite);
 
-            _debounceTimer.Change(750, Timeout.Infinite);
+            _debounceTimer.Change(DeviceChangeDebounceMs, Timeout.Infinite);
         }
     }
 

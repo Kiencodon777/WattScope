@@ -2,72 +2,282 @@
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                     xmlns:sys="clr-namespace:System;assembly=mscorlib">
     <sys:String x:Key="App.Title">WattScope – PC Energy Monitor</sys:String>
-    <sys:String x:Key="App.Subtitle">Real-time PC Power, kWh Integration &amp; Vietnam EVN Billing</sys:String>
+    <sys:String x:Key="App.Subtitle">Smart power tracking, kWh integration &amp; EVN billing</sys:String>
 
-    <sys:String x:Key="Nav.Dashboard">Dashboard</sys:String>
-    <sys:String x:Key="Nav.Components">Components</sys:String>
-    <sys:String x:Key="Nav.PowerFlow">Power Flow</sys:String>
-    <sys:String x:Key="Nav.Applications">Applications</sys:String>
-    <sys:String x:Key="Nav.Timeline">Timeline</sys:String>
-    <sys:String x:Key="Nav.Billing">Billing &amp; EVN Cost</sys:String>
-    <sys:String x:Key="Nav.TariffManager">Tariff Manager</sys:String>
-    <sys:String x:Key="Nav.ForecastSimulator">Forecast &amp; Simulator</sys:String>
-    <sys:String x:Key="Nav.SmartMeters">Smart Meters</sys:String>
-    <sys:String x:Key="Nav.Calibration">Calibration</sys:String>
-    <sys:String x:Key="Nav.Insights">Smart Insights</sys:String>
-    <sys:String x:Key="Nav.BudgetsAlerts">Budgets &amp; Alerts</sys:String>
-    <sys:String x:Key="Nav.Diagnostics">Diagnostics &amp; Export</sys:String>
+    <!-- 5 Primary Nav Destinations -->
+    <sys:String x:Key="Nav.Overview">Overview</sys:String>
+    <sys:String x:Key="Nav.Devices">Devices</sys:String>
+    <sys:String x:Key="Nav.History">History</sys:String>
+    <sys:String x:Key="Nav.Billing">Billing</sys:String>
     <sys:String x:Key="Nav.Settings">Settings</sys:String>
+    <sys:String x:Key="Nav.Dashboard">Overview</sys:String>
 
-    <sys:String x:Key="Common.TotalPower">Total Power (P_Total)</sys:String>
-    <sys:String x:Key="Common.PcAcPower">PC AC (P_PC_AC)</sys:String>
-    <sys:String x:Key="Common.DcPower">Internal DC (P_DC)</sys:String>
-    <sys:String x:Key="Common.PsuLoss">PSU Loss</sys:String>
+    <!-- Simple / Advanced Mode -->
+    <sys:String x:Key="Mode.Simple">Simple</sys:String>
+    <sys:String x:Key="Mode.Advanced">Advanced</sys:String>
+    <sys:String x:Key="Mode.ToggleTooltip">Switch between a clean everyday layout and full technical diagnostics without interrupting telemetry.</sys:String>
+
+    <!-- Common -->
+    <sys:String x:Key="Common.TotalPower">Total Power</sys:String>
+    <sys:String x:Key="Common.PcAcPower">PC Tower (AC)</sys:String>
+    <sys:String x:Key="Common.DcPower">Internal Components (DC)</sys:String>
+    <sys:String x:Key="Common.PsuLoss">PSU Conversion Loss</sys:String>
     <sys:String x:Key="Common.Monitors">Monitors</sys:String>
     <sys:String x:Key="Common.External">External Devices</sys:String>
-    <sys:String x:Key="Common.TodayEnergy">Today (kWh / VNĐ)</sys:String>
-    <sys:String x:Key="Common.MonthEnergy">Cycle (kWh / VNĐ)</sys:String>
+    <sys:String x:Key="Common.TodayEnergy">Today</sys:String>
+    <sys:String x:Key="Common.MonthEnergy">This Month</sys:String>
     <sys:String x:Key="Common.Save">Save Settings</sys:String>
     <sys:String x:Key="Common.Refresh">Refresh</sys:String>
     <sys:String x:Key="Common.MiniMonitor">Mini Monitor</sys:String>
+    <sys:String x:Key="Common.CollectingData">Collecting data.</sys:String>
+    <sys:String x:Key="Common.Uncalibrated">Uncalibrated</sys:String>
+    <sys:String x:Key="Common.Unknown">Unknown</sys:String>
 
-    <sys:String x:Key="Tray.ShowHide">Show / Hide WattScope</sys:String>
-    <sys:String x:Key="Tray.ToggleMini">Toggle Mini Monitor</sys:String>
+    <!-- System Tray -->
+    <sys:String x:Key="Tray.OpenUi">Open WattScope</sys:String>
+    <sys:String x:Key="Tray.ShowHide">Open WattScope</sys:String>
+    <sys:String x:Key="Tray.ToggleMini">Mini Monitor</sys:String>
     <sys:String x:Key="Tray.Sampling">Sampling Interval</sys:String>
     <sys:String x:Key="Tray.PauseMonitoring">Pause Monitoring</sys:String>
     <sys:String x:Key="Tray.ResumeMonitoring">Resume Monitoring</sys:String>
-    <sys:String x:Key="Tray.ViewTodayStats">View Today's Stats</sys:String>
-    <sys:String x:Key="Tray.CheckTariff">Check Electricity Tariff</sys:String>
-    <sys:String x:Key="Tray.StopService">Stop Monitoring Service</sys:String>
-    <sys:String x:Key="Tray.Exit">Exit WattScope UI</sys:String>
+    <sys:String x:Key="Tray.ViewTodayStats">View Today's History</sys:String>
+    <sys:String x:Key="Tray.CheckTariff">Check EVN Tariff</sys:String>
+    <sys:String x:Key="Tray.CloseUiKeepBg">Close Window (Keep Background Monitoring)</sys:String>
+    <sys:String x:Key="Tray.Exit">Exit UI Completely (Keep Background Service)</sys:String>
+    <sys:String x:Key="Tray.StopService">Stop Monitoring</sys:String>
 
+    <!-- Mini Monitor -->
     <sys:String x:Key="Mini.AlwaysOnTop">Always on Top</sys:String>
+    <sys:String x:Key="Mini.LockPosition">Lock Position</sys:String>
     <sys:String x:Key="Mini.MonthCost">Month Cost</sys:String>
+    <sys:String x:Key="Mini.Opacity">Opacity</sys:String>
 
-    <sys:String x:Key="Dash.MonthForecast">Month-end Forecast</sys:String>
+    <!-- Overview Page -->
+    <sys:String x:Key="Overview.Title">Power Overview</sys:String>
+    <sys:String x:Key="Overview.Subtitle">Live wattage, energy usage, and monthly bill projection</sys:String>
+    <sys:String x:Key="Overview.TodayTitle">Today</sys:String>
+    <sys:String x:Key="Overview.MonthTitle">This Month</sys:String>
+    <sys:String x:Key="Overview.ForecastTitle">Month-End Forecast</sys:String>
+    <sys:String x:Key="Overview.ForecastInsufficientSub">Needs at least 24 hours or 2 active days of real telemetry to project reliably.</sys:String>
+    <sys:String x:Key="Overview.ChartTitle">Power Timeline</sys:String>
+    <sys:String x:Key="Overview.RangeLive">Live</sys:String>
+    <sys:String x:Key="Overview.RangeToday">Today</sys:String>
+    <sys:String x:Key="Overview.Range7Days">7 Days</sys:String>
+    <sys:String x:Key="Overview.RangeMonth">This Month</sys:String>
+    <sys:String x:Key="Overview.BreakdownTitle">Power Breakdown by Component</sys:String>
+    <sys:String x:Key="Overview.InsightsTitle">Smart Saving Suggestions</sys:String>
+
+    <sys:String x:Key="Dash.MonthForecast">Month-End Forecast</sys:String>
     <sys:String x:Key="Dash.CpuPower">CPU Power</sys:String>
     <sys:String x:Key="Dash.GpuPower">GPU Power</sys:String>
-    <sys:String x:Key="Dash.OtherDcPower">Other DC Components</sys:String>
+    <sys:String x:Key="Dash.OtherDcPower">Other Components</sys:String>
     <sys:String x:Key="Dash.PeakPower">Peak Power</sys:String>
     <sys:String x:Key="Dash.AvgPower">Average Power</sys:String>
     <sys:String x:Key="Dash.Uptime">Uptime</sys:String>
     <sys:String x:Key="Dash.ActiveTariff">Active Tariff</sys:String>
 
-    <sys:String x:Key="Tariff.ReferenceSeedBadge">Reference Seed — Live Web Verification Pending (NOT VERIFIED)</sys:String>
+    <!-- Devices Page -->
+    <sys:String x:Key="Devices.Title">Devices &amp; Apps</sys:String>
+    <sys:String x:Key="Devices.Subtitle">Click any device card to expand its live details</sys:String>
+    <sys:String x:Key="Devices.PowerFlowTitle">Visual Power Flow</sys:String>
+    <sys:String x:Key="Devices.GroupCore">Core Components</sys:String>
+    <sys:String x:Key="Devices.GroupMonitors">Monitors</sys:String>
+    <sys:String x:Key="Devices.GroupExternal">External Devices</sys:String>
+    <sys:String x:Key="Devices.GroupPsu">Power Supply (PSU)</sys:String>
+    <sys:String x:Key="Devices.GroupApps">Application Power</sys:String>
+    <sys:String x:Key="Devices.SystemBackground">System &amp; Background</sys:String>
+    <sys:String x:Key="Devices.Unallocated">Unallocated (PSU / Board)</sys:String>
+
+    <!-- History Page -->
+    <sys:String x:Key="History.Title">Usage History</sys:String>
+    <sys:String x:Key="History.Subtitle">Explore energy, wattage, and cost over real active intervals (no interpolation across gaps)</sys:String>
+    <sys:String x:Key="History.TotalEnergy">Total Energy</sys:String>
+    <sys:String x:Key="History.AvgPower">Average Power</sys:String>
+    <sys:String x:Key="History.EstimatedCost">Estimated Cost</sys:String>
+    <sys:String x:Key="History.DayDetailTitle">Selected Day Summary</sys:String>
+    <sys:String x:Key="History.GapsAdvancedTitle">Telemetry Gaps (Advanced)</sys:String>
+
+    <!-- Billing Page -->
+    <sys:String x:Key="Billing.Title">Electricity Billing &amp; Forecast</sys:String>
+    <sys:String x:Key="Billing.Subtitle">Calculate cost with Vietnam EVN progressive tiers, fixed landlord rate, or shared household</sys:String>
+    <sys:String x:Key="Billing.ModeTitle">Billing Mode</sys:String>
+    <sys:String x:Key="Billing.BudgetTitle">Monthly Budget</sys:String>
+    <sys:String x:Key="Billing.SimulatorTitle">What-If Cost Simulator</sys:String>
+    <sys:String x:Key="Billing.CheckEvnNow">Verify Official EVN Tariff</sys:String>
+
+    <!-- Settings Page -->
+    <sys:String x:Key="Settings.Title">Settings</sys:String>
+    <sys:String x:Key="Settings.Subtitle">Customize appearance, background monitoring, and power meters</sys:String>
+    <sys:String x:Key="Settings.SectionGeneral">General</sys:String>
+    <sys:String x:Key="Settings.SectionAppearance">Appearance</sys:String>
+    <sys:String x:Key="Settings.SectionMeasurement">Measurement Method</sys:String>
+    <sys:String x:Key="Settings.SectionPsu">Power Supply (PSU)</sys:String>
+    <sys:String x:Key="Settings.SectionSmartMeter">Smart Power Meter</sys:String>
+    <sys:String x:Key="Settings.SectionAdvanced">Advanced (Diagnostics &amp; Data)</sys:String>
+
+    <!-- Tariff & Status -->
+    <sys:String x:Key="Tariff.ReferenceSeedBadge">Local Reference — Online Verification Pending</sys:String>
     <sys:String x:Key="Tariff.VerifiedBadge">Verified from Official Source</sys:String>
-    <sys:String x:Key="Psu.UncalibratedBanner">Using uncalibrated generic 550W 80 PLUS Bronze PSU curve assumption</sys:String>
+    <sys:String x:Key="Psu.UncalibratedBanner">Using default PSU assumption (Generic 450W, ~72% efficiency) — Uncalibrated</sys:String>
     <sys:String x:Key="Insights.ReadOnlyDisclaimer">Strictly Read-Only: WattScope NEVER auto-modifies BIOS, voltage, Windows Power Plan, or terminates processes.</sys:String>
 
+    <!-- Quick Guides (1-2 sentences) -->
+    <sys:String x:Key="QuickGuide.MeasurementMode">Use "Software Estimation" for built-in PC sensors only. Choose "Smart Meter" only when you have a connected external wattmeter or UPS.</sys:String>
+    <sys:String x:Key="QuickGuide.PsuEfficiency">Every PSU loses some AC power during DC conversion. Picking your real PSU wattage and 80 PLUS rating improves wall-power accuracy.</sys:String>
+    <sys:String x:Key="QuickGuide.SmartMeter">Connect a smart power plug or UPS (Home Assistant, Shelly, Tapo, MQTT, USB HID) to measure wall wattage and calibrate automatically.</sys:String>
+    <sys:String x:Key="QuickGuide.BillingMode">EVN Progressive starts PC usage from Tier 1. Fixed Rate suits rented rooms. Shared Household stacks PC kWh on top of your home baseline.</sys:String>
+    <sys:String x:Key="QuickGuide.HouseholdBase">Enter your household's monthly kWh excluding the PC so WattScope applies the true marginal EVN tier.</sys:String>
+    <sys:String x:Key="QuickGuide.Budget">Set a monthly spending limit for your PC to track progress and receive timely alerts before exceeding it.</sys:String>
+    <sys:String x:Key="QuickGuide.GapBreak">When your PC sleeps, shuts down, or stops logging, charts leave a clear shaded gap instead of drawing misleading lines across downtime.</sys:String>
+    <sys:String x:Key="QuickGuide.Forecast">Month-end forecasts are calculated strictly from days/hours with real telemetry, never treating pre-install days as 0 kWh.</sys:String>
+    <sys:String x:Key="QuickGuide.PowerFlow">Shows power flowing from internal DC components through PSU conversion loss to PC AC draw, plus monitors and external gear.</sys:String>
+
+    <!-- First-Run 3-Step Setup -->
+    <sys:String x:Key="FirstRun.Title">Welcome to WattScope V2</sys:String>
+    <sys:String x:Key="FirstRun.Step1Title">Step 1/3 · Appearance &amp; Language</sys:String>
+    <sys:String x:Key="FirstRun.Step2Title">Step 2/3 · Quick Hardware Setup</sys:String>
+    <sys:String x:Key="FirstRun.Step3Title">Step 3/3 · Billing &amp; Background</sys:String>
+    <sys:String x:Key="FirstRun.Skip">Skip</sys:String>
+    <sys:String x:Key="FirstRun.Next">Next</sys:String>
+    <sys:String x:Key="FirstRun.Back">Back</sys:String>
+    <sys:String x:Key="FirstRun.Finish">Start Using WattScope</sys:String>
+
+    <!-- Insights -->
     <sys:String x:Key="Insight.HighIdlePower.Title">Elevated Idle PC Power Draw</sys:String>
-    <sys:String x:Key="Insight.HighIdlePower.Description">PC AC draw exceeds 65 W while idle. Review CPU C-states, background GPU wakeups, or sleep timeout manually.</sys:String>
-    <sys:String x:Key="Insight.PsuUncalibrated.Title">Uncalibrated PSU Efficiency Curve</sys:String>
-    <sys:String x:Key="Insight.PsuUncalibrated.Description">Using generic 550W 80 PLUS Bronze defaults. Configure your exact PSU wattage and 80 PLUS tier for tighter AC accuracy.</sys:String>
+    <sys:String x:Key="Insight.HighIdlePower.Description">PC draw exceeds 65 W while idle. Check background tasks or shorten display-off and sleep timeouts.</sys:String>
+    <sys:String x:Key="Insight.PsuUncalibrated.Title">PSU Profile Is Uncalibrated</sys:String>
+    <sys:String x:Key="Insight.PsuUncalibrated.Description">Using generic 450W (~72% efficiency) defaults. Set your real PSU model in Settings for better wall-power accuracy.</sys:String>
     <sys:String x:Key="Insight.MonitorBrightness.Title">High Monitor Power Consumption</sys:String>
-    <sys:String x:Key="Insight.MonitorBrightness.Description">Lowering display brightness by ~20% or shortening display-off idle timeout meaningfully reduces total desk draw.</sys:String>
-    <sys:String x:Key="Insight.ExternalStandby.Title">Always-On External Devices Standby Draw</sys:String>
-    <sys:String x:Key="Insight.ExternalStandby.Description">Powering down non-essential external peripherals overnight reduces cumulative monthly kWh.</sys:String>
-    <sys:String x:Key="Insight.EvnHighTier.Title">High EVN Progressive Tier Reached (Tier 4/5)</sys:String>
-    <sys:String x:Key="Insight.EvnHighTier.Description">Cumulative cycle usage has crossed 400 kWh; each saved kWh now carries high marginal billing impact.</sys:String>
-    <sys:String x:Key="Insight.TopAppConsumer.Title">Top Energy-Consuming Application</sys:String>
-    <sys:String x:Key="Insight.TopAppConsumer.Description">Highest attributed process energy consumer in this period; inspect manually if running unexpectedly.</sys:String>
+    <sys:String x:Key="Insight.MonitorBrightness.Description">Lowering monitor brightness by ~20% or shortening display sleep timeout meaningfully reduces desk power.</sys:String>
+    <sys:String x:Key="Insight.ExternalStandby.Title">Always-On External Devices</sys:String>
+    <sys:String x:Key="Insight.ExternalStandby.Description">Powering down non-essential external peripherals overnight saves cumulative monthly kWh.</sys:String>
+    <sys:String x:Key="Insight.EvnHighTier.Title">High EVN Tier Reached</sys:String>
+    <sys:String x:Key="Insight.EvnHighTier.Description">Cycle consumption has entered Tier 4/5, so every saved kWh has a larger impact on your bill.</sys:String>
+    <sys:String x:Key="Insight.TopAppConsumer.Title">Top Energy-Consuming App</sys:String>
+    <sys:String x:Key="Insight.TopAppConsumer.Description">This app accounts for the highest share of attributed energy; check it if you didn't expect it running.</sys:String>
+
+    <!-- MainWindow & MiniMonitor Extras -->
+    <sys:String x:Key="Nav.ToggleSidebarTooltip">Collapse / Expand navigation bar</sys:String>
+    <sys:String x:Key="TopBar.GameModeReduced">Game Mode: Reduced FX</sys:String>
+    <sys:String x:Key="TopBar.ToggleThemeTooltip">Switch Light / Dark theme</sys:String>
+    <sys:String x:Key="TopBar.ToggleLanguageTooltip">Switch language (Vietnamese / English)</sys:String>
+    <sys:String x:Key="Mini.PinShort">Pin</sys:String>
+    <sys:String x:Key="Mini.LockShort">Lock</sys:String>
+    <sys:String x:Key="Mini.HideTooltip">Hide Mini Monitor</sys:String>
+
+    <!-- First-Run Labels -->
+    <sys:String x:Key="FirstRun.Subtitle">Quick 30-second setup — you can change any of these later.</sys:String>
+    <sys:String x:Key="FirstRun.LanguageLabel">Display Language</sys:String>
+    <sys:String x:Key="FirstRun.ThemeLabel">Theme</sys:String>
+    <sys:String x:Key="FirstRun.AdvancedLabel">Use Advanced Mode (show technical sensor diagnostics)</sys:String>
+    <sys:String x:Key="FirstRun.HardwareDetectedLabel">Detected Hardware:</sys:String>
+    <sys:String x:Key="FirstRun.PsuSelectLabel">Select your PC Power Supply (PSU)</sys:String>
+    <sys:String x:Key="FirstRun.BillingModeLabel">Billing Mode</sys:String>
+    <sys:String x:Key="FirstRun.FixedRateLabel">Fixed Rental Rate (đ/kWh)</sys:String>
+    <sys:String x:Key="FirstRun.HouseholdKwhLabel">Monthly Household Baseline (kWh)</sys:String>
+    <sys:String x:Key="FirstRun.AutoStartLabel">Start with Windows (minimized to system tray)</sys:String>
+    <sys:String x:Key="FirstRun.ContinueBgLabel">Continue measuring in background when window closes</sys:String>
+
+    <!-- History View Extras -->
+    <sys:String x:Key="History.PeakPrefix">Peak:</sys:String>
+    <sys:String x:Key="History.ColStart">Start</sys:String>
+    <sys:String x:Key="History.ColEnd">End</sys:String>
+    <sys:String x:Key="History.ColDuration">Duration</sys:String>
+    <sys:String x:Key="History.ColReason">Reason</sys:String>
+    <sys:String x:Key="History.ColNote">Note</sys:String>
+
+    <!-- Devices View Extras -->
+    <sys:String x:Key="Devices.DedupExpanderHeader">Sensor Deduplication Details (Advanced)</sys:String>
+    <sys:String x:Key="Devices.DedupNotesLabel">Deduplication Notes:</sys:String>
+    <sys:String x:Key="Devices.ManageMonitorsHeader">Manage Monitors (Add / Edit Wattage)</sys:String>
+    <sys:String x:Key="Devices.MonitorNameTooltip">Monitor name (e.g. MSI MP223)</sys:String>
+    <sys:String x:Key="Devices.MonitorMinWattsTooltip">Min Watts (W)</sys:String>
+    <sys:String x:Key="Devices.MonitorMaxWattsTooltip">Max Watts (W)</sys:String>
+    <sys:String x:Key="Devices.MonitorDdcCi">Read brightness via DDC/CI</sys:String>
+    <sys:String x:Key="Devices.AddExternalHeader">Add External Device (Router / Speakers / NAS)</sys:String>
+    <sys:String x:Key="Devices.ExternalNameTooltip">Device name</sys:String>
+    <sys:String x:Key="Devices.ExternalWattsTooltip">Power draw (W)</sys:String>
+    <sys:String x:Key="Devices.ExternalAlwaysOn">Always on 24/7</sys:String>
+    <sys:String x:Key="Devices.AddExternalButton">Add Device</sys:String>
+    <sys:String x:Key="Devices.PsuEfficiencyLabel">Estimated Efficiency:</sys:String>
+    <sys:String x:Key="Devices.PsuLoadLabel">Load:</sys:String>
+    <sys:String x:Key="Devices.WindowLive">Live</sys:String>
+    <sys:String x:Key="Devices.Window1h">1 hour</sys:String>
+    <sys:String x:Key="Devices.Window24h">24 hours</sys:String>
+    <sys:String x:Key="Devices.Window7d">7 days</sys:String>
+
+    <!-- Billing View Extras -->
+    <sys:String x:Key="Billing.ModeLabel">Billing Calculation Mode</sys:String>
+    <sys:String x:Key="Billing.CycleDayLabel">Cycle Start Day (1–28)</sys:String>
+    <sys:String x:Key="Billing.IncludeVatLabel">Include VAT (8%)</sys:String>
+    <sys:String x:Key="Billing.FixedRateLabel">Fixed Unit Rate (đ/kWh)</sys:String>
+    <sys:String x:Key="Billing.HouseholdBaseLabel">Household Baseline (kWh/month)</sys:String>
+    <sys:String x:Key="Billing.MonthlyBudgetLabel">Max PC Monthly Budget (đ/month)</sys:String>
+    <sys:String x:Key="Billing.EffectivePrefix" xml:space="preserve">Effective: </sys:String>
+    <sys:String x:Key="Billing.VatPrefix" xml:space="preserve"> · VAT: </sys:String>
+    <sys:String x:Key="Billing.SourcePrefix" xml:space="preserve"> · Source: </sys:String>
+    <sys:String x:Key="Billing.ImportManifest">Import JSON...</sys:String>
+    <sys:String x:Key="Billing.BudgetAlertHint">Automatic warnings at 80% and 100% of monthly budget.</sys:String>
+    <sys:String x:Key="Billing.SimWattsLabel">Power Delta (W)</sys:String>
+    <sys:String x:Key="Billing.SimHoursLabel">Hours / Day</sys:String>
+    <sys:String x:Key="Billing.SimDaysLabel">Days / Month</sys:String>
+    <sys:String x:Key="Billing.SimResultLabel">Projected Monthly Delta</sys:String>
+    <sys:String x:Key="Billing.TierTableHeader">EVN Tier Breakdown &amp; Daily Cost Reconciliation</sys:String>
+    <sys:String x:Key="Billing.ColTier">Tier</sys:String>
+    <sys:String x:Key="Billing.ColFromKwh">From (kWh)</sys:String>
+    <sys:String x:Key="Billing.ColToKwh">To (kWh)</sys:String>
+    <sys:String x:Key="Billing.ColKwh">Energy</sys:String>
+    <sys:String x:Key="Billing.ColUnitPrice">Unit Price</sys:String>
+    <sys:String x:Key="Billing.ColAmount">Subtotal</sys:String>
+    <sys:String x:Key="Billing.ColDate">Date</sys:String>
+    <sys:String x:Key="Billing.ColEnergy">Energy</sys:String>
+    <sys:String x:Key="Billing.ColExVat">Ex-VAT</sys:String>
+    <sys:String x:Key="Billing.ColVat">VAT</sys:String>
+    <sys:String x:Key="Billing.ColTotal">Total</sys:String>
+
+    <!-- Settings View Extras -->
+    <sys:String x:Key="Settings.LanguageLabel">Language</sys:String>
+    <sys:String x:Key="Settings.AdvancedModeCheck">Advanced Mode (show technical diagnostics)</sys:String>
+    <sys:String x:Key="Settings.AutoStartCheck">Start with Windows (minimized to system tray)</sys:String>
+    <sys:String x:Key="Settings.MinimizeToTrayCheck">Minimize to tray &amp; keep background monitoring on close</sys:String>
+    <sys:String x:Key="Settings.CloseUiFreesMemCheck">Release UI window memory on close (keep background service)</sys:String>
+    <sys:String x:Key="Settings.ShowMiniMonitorCheck">Open Mini Monitor on startup</sys:String>
+    <sys:String x:Key="Settings.LifecycleTitle">UI &amp; Background Lifecycle Controls</sys:String>
+    <sys:String x:Key="Settings.ThemeLabel">Theme</sys:String>
+    <sys:String x:Key="Settings.MicaCheck">Windows 11 Mica / Acrylic glass backdrop</sys:String>
+    <sys:String x:Key="Settings.ReduceMotionCheck">Reduce Motion</sys:String>
+    <sys:String x:Key="Settings.GameReduceMotionCheck">Auto-reduce effects during fullscreen games</sys:String>
+    <sys:String x:Key="Settings.PsuPresetLabel">Quick PSU Preset</sys:String>
+    <sys:String x:Key="Settings.PsuWattsLabel">Rated Capacity (W)</sys:String>
+    <sys:String x:Key="Settings.PsuTierLabel">80 PLUS Rating</sys:String>
+    <sys:String x:Key="Settings.SmartMeterEnableCheck">Enable smart plug / meter connection</sys:String>
+    <sys:String x:Key="Settings.SmartMeterTypeLabel">Meter Provider</sys:String>
+    <sys:String x:Key="Settings.SmartMeterScopeLabel">Plug Measurement Scope</sys:String>
+    <sys:String x:Key="Settings.SmartMeterPortLabel">Port</sys:String>
+    <sys:String x:Key="Settings.SmartMeterUsernameLabel">Username</sys:String>
+    <sys:String x:Key="Settings.SmartMeterTlsCheck">Use TLS/HTTPS encryption</sys:String>
+    <sys:String x:Key="Settings.SmartMeterSyncNow">Sync Now</sys:String>
+    <sys:String x:Key="Settings.SamplingPolicyLabel">Sampling Policy</sys:String>
+    <sys:String x:Key="Settings.RawRetentionLabel">Raw Samples Retention (days)</sys:String>
+    <sys:String x:Key="Settings.MinuteRetentionLabel">Minute Rollup Retention (days)</sys:String>
+    <sys:String x:Key="Settings.HourRetentionLabel">Hour Rollup Retention (days)</sys:String>
+    <sys:String x:Key="Settings.CalibrationTitle">PSU Power Calibration</sys:String>
+    <sys:String x:Key="Settings.CalibrationWattsTooltip">Actual AC power from external wattmeter (W)</sys:String>
+    <sys:String x:Key="Settings.CalibrationCaptureBtn">Capture Sample</sys:String>
+    <sys:String x:Key="Settings.CalibrationApplyBtn">Apply Calibration</sys:String>
+    <sys:String x:Key="Settings.DbBackupExportTitle">Database, Backup &amp; Report Export</sys:String>
+    <sys:String x:Key="Settings.DiagModePrefix" xml:space="preserve">Mode: </sys:String>
+    <sys:String x:Key="Settings.DiagDbPrefix" xml:space="preserve"> · DB: </sys:String>
+    <sys:String x:Key="Settings.DiagIpcPrefix" xml:space="preserve"> · IPC RTT: </sys:String>
+    <sys:String x:Key="Settings.DiagIntegrityPrefix" xml:space="preserve"> · Integrity: </sys:String>
+    <sys:String x:Key="Settings.RefreshDiagBtn">Refresh Diagnostics</sys:String>
+    <sys:String x:Key="Settings.IntegrityCheckBtn">Check DB Integrity</sys:String>
+    <sys:String x:Key="Settings.HotBackupBtn">Hot Backup (.db)</sys:String>
+    <sys:String x:Key="Settings.RestoreBackupBtn">Restore Backup</sys:String>
+    <sys:String x:Key="Settings.ExportReportBtn">Export Report</sys:String>
+    <sys:String x:Key="Settings.CapabilityMatrixTitle">Sensor Capability Matrix</sys:String>
+    <sys:String x:Key="Settings.CapColProvider">Provider</sys:String>
+    <sys:String x:Key="Settings.CapColComponent">Component</sys:String>
+    <sys:String x:Key="Settings.CapColAvailability">Availability</sys:String>
+    <sys:String x:Key="Settings.CapColDetail">Detail</sys:String>
 </ResourceDictionary>

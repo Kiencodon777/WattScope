@@ -53,6 +53,11 @@ public sealed record LiveSnapshotDto
     public bool IsMonitoringPaused { get; init; } = false;
     public double TodayAvgWatts { get; init; } = 0.0;
     public double TodayPeakWatts { get; init; } = 0.0;
+    public double SystemBackgroundWatts { get; init; } = 0.0;
+    public double UnallocatedWatts { get; init; } = 0.0;
+    public double ValidTelemetryHours { get; init; } = 0.0;
+    public int ValidTelemetryDays { get; init; } = 0;
+    public DateOnly? FirstTelemetryDateInCycle { get; init; } = null;
 }
 
 public sealed record ServiceStatusDto(

@@ -31,6 +31,7 @@ public sealed class LibreHardwareMonitorProvider : IHardwareSensorProvider, IDis
     private IReadOnlyDictionary<string, double> _diskBusyByModel = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
     private List<TelemetrySample>? _cachedSamples;
     private long _cachedSamplesTickMs;
+    private string? _lastTopologySignature;
 
     public string Name => "LibreHardwareMonitor";
     public int Priority => 70;
@@ -44,6 +45,7 @@ public sealed class LibreHardwareMonitorProvider : IHardwareSensorProvider, IDis
             _gpuAdapters = GpuEngineCounterReader.EnumerateAdapters();
             InitializeDiskCounters();
             OpenComputerSafely();
+            _lastTopologySignature = ComputeTopologySignatureLocked();
             _cachedSamples = null;
             _cachedSamplesTickMs = 0;
         }
@@ -58,15 +60,44 @@ public sealed class LibreHardwareMonitorProvider : IHardwareSensorProvider, IDis
         {
             _isElevated = PassivePowerStateProbe.IsProcessElevated();
             _gpuAdapters = GpuEngineCounterReader.EnumerateAdapters(forceRefresh: true);
+            string newSignature = ComputeTopologySignatureLocked();
+
+            // Skip expensive CloseComputerSafely/OpenComputerSafely (2.4-2.6s) unless GPU/Storage/PnP device count actually changed.
+            if (_opened && string.Equals(newSignature, _lastTopologySignature, StringComparison.Ordinal))
+            {
+                return Task.CompletedTask;
+            }
+
             DisposeDiskCounters();
             InitializeDiskCounters();
             CloseComputerSafely();
             OpenComputerSafely();
+            _lastTopologySignature = ComputeTopologySignatureLocked();
             _cachedSamples = null;
             _cachedSamplesTickMs = 0;
         }
 
         return Task.CompletedTask;
+    }
+
+    private string ComputeTopologySignatureLocked()
+    {
+        int diskCount = 0;
+        try
+        {
+            if (PerformanceCounterCategory.Exists("PhysicalDisk"))
+            {
+                var cat = new PerformanceCounterCategory("PhysicalDisk");
+                diskCount = cat.GetInstanceNames().Count(n => !string.Equals(n, "_Total", StringComparison.OrdinalIgnoreCase));
+            }
+        }
+        catch
+        {
+            diskCount = _diskBusyCounters.Count;
+        }
+
+        string gpuSig = string.Join(";", _gpuAdapters.Select(a => $"{a.VendorId:X4}:{a.DeviceId:X4}:{a.Luid:X16}"));
+        return $"elev={_isElevated}|gpus={_gpuAdapters.Count}[{gpuSig}]|disks={diskCount}";
     }
 
     public async Task<IReadOnlyList<SensorCapabilityEntry>> DiscoverCapabilitiesAsync(CancellationToken cancellationToken = default)

@@ -23,6 +23,7 @@ public sealed class SqliteTelemetryDatabase : ITelemetryDatabase, IAsyncDisposab
     private readonly string _backupDirectory;
     private readonly string _connectionString;
     private readonly SemaphoreSlim _writeGate = new(1, 1);
+    private string? _lastPersistedDedupNotesJson;
     private bool _disposed;
 
     public string DatabasePath => _databasePath;
@@ -242,9 +243,19 @@ public sealed class SqliteTelemetryDatabase : ITelemetryDatabase, IAsyncDisposab
                     pIntMethod.Value = (int)delta.IntegrationMethod;
                     pCostVnd.Value = costVnd.ToString(CultureInfo.InvariantCulture);
                     pTariffId.Value = string.IsNullOrWhiteSpace(tariffVersionId) ? EvnReferenceSeeds.Decision2892VersionId : tariffVersionId;
-                    pDedup.Value = breakdown.DeduplicationNotes.Count > 0
+                    var currentDedupJson = breakdown.DeduplicationNotes.Count > 0
                         ? JsonSerializer.Serialize(breakdown.DeduplicationNotes, JsonOptions)
-                        : DBNull.Value;
+                        : null;
+                    var dedupToWrite = currentDedupJson is not null &&
+                                       !string.Equals(currentDedupJson, _lastPersistedDedupNotesJson, StringComparison.Ordinal)
+                        ? currentDedupJson
+                        : null;
+                    if (currentDedupJson is not null)
+                    {
+                        _lastPersistedDedupNotesJson = currentDedupJson;
+                    }
+
+                    pDedup.Value = dedupToWrite is not null ? dedupToWrite : DBNull.Value;
                     pExcluded.Value = breakdown.ExcludedSensorIds.Count > 0
                         ? JsonSerializer.Serialize(breakdown.ExcludedSensorIds, JsonOptions)
                         : DBNull.Value;
@@ -469,37 +480,155 @@ public sealed class SqliteTelemetryDatabase : ITelemetryDatabase, IAsyncDisposab
         }
         else
         {
-            var tableName = query.Resolution switch
+            var targetBucketMs = query.Resolution switch
             {
-                TimelineResolution.Minute => "rollups_minute",
-                TimelineResolution.Hour => "rollups_hour",
-                TimelineResolution.Day => "rollups_day",
-                _ => "rollups_minute"
+                TimelineResolution.Minute => MinuteMs,
+                TimelineResolution.Hour => HourMs,
+                TimelineResolution.Day => DayMs,
+                _ => MinuteMs
             };
 
-            await using var cmd = conn.CreateCommand();
-            cmd.CommandText = $"""
-                SELECT bucket_start_unix_ms, avg_watts, min_watts, max_watts, energy_wh, cost_vnd, tariff_version_id, sample_count
-                FROM {tableName}
-                WHERE bucket_start_unix_ms >= @from_ms AND bucket_start_unix_ms <= @to_ms
-                ORDER BY bucket_start_unix_ms ASC;
-                """;
-            cmd.Parameters.AddWithValue("@from_ms", fromMs);
-            cmd.Parameters.AddWithValue("@to_ms", toMs);
+            // When fromMs is offset from UTC targetBucketMs boundaries (e.g. +07:00 local midnight 17:00Z at Day resolution),
+            // align emitted buckets to fromMs so [00:00..06:59 +07:00) start-day data is never dropped and BucketStartUtc >= FromUtc.
+            var alignBaseMs = (fromMs % targetBucketMs == 0) ? 0L : fromMs;
+            long AlignBucket(long tsMs) => alignBaseMs + ((tsMs - alignBaseMs) / targetBucketMs) * targetBucketMs;
 
-            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            var watermarkMs = await ReadWatermarkAsync(conn, null, SchemaMigrations.RollupWatermarkKey, cancellationToken).ConfigureAwait(false);
+            var mergedBuckets = new SortedDictionary<long, BucketAccumulator>();
+
+            // 1. Load pre-materialized buckets from disjoint rollup tables overlapping [fromMs, toMs]
+            var sourceTables = query.Resolution switch
             {
-                var tsMs = reader.GetInt64(0);
+                TimelineResolution.Day => new[] { "rollups_day", "rollups_hour", "rollups_minute" },
+                TimelineResolution.Hour => new[] { "rollups_hour", "rollups_minute" },
+                _ => new[] { "rollups_minute" }
+            };
+
+            foreach (var tableName in sourceTables)
+            {
+                await using var cmd = conn.CreateCommand();
+                cmd.CommandText = $"""
+                    SELECT bucket_start_unix_ms, avg_watts, min_watts, max_watts, energy_wh, cost_vnd, tariff_version_id, sample_count
+                    FROM {tableName}
+                    WHERE bucket_start_unix_ms >= @from_ms AND bucket_start_unix_ms <= @to_ms
+                    ORDER BY bucket_start_unix_ms ASC;
+                    """;
+                cmd.Parameters.AddWithValue("@from_ms", fromMs);
+                cmd.Parameters.AddWithValue("@to_ms", toMs);
+
+                await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    var tsMs = reader.GetInt64(0);
+                    if (tsMs < fromMs || tsMs > toMs)
+                    {
+                        continue;
+                    }
+
+                    var targetMs = AlignBucket(tsMs);
+                    if (targetMs < fromMs || targetMs > toMs)
+                    {
+                        continue;
+                    }
+
+                    var avg = reader.GetDouble(1);
+                    var min = reader.GetDouble(2);
+                    var max = reader.GetDouble(3);
+                    var energyWh = reader.GetDouble(4);
+                    var cost = ParseDecimal(reader.GetString(5));
+                    var tariff = reader.GetString(6);
+                    var cnt = Math.Max(1L, reader.GetInt64(7));
+
+                    if (!mergedBuckets.TryGetValue(targetMs, out var acc))
+                    {
+                        mergedBuckets[targetMs] = new BucketAccumulator(targetMs, avg, min, max, energyWh, cost, tariff, cnt);
+                    }
+                    else
+                    {
+                        acc.Add(avg, min, max, energyWh, cost, tariff, cnt);
+                    }
+                }
+            }
+
+            // 2. Combine unmaterialized raw tail (> watermarkMs) via SQL GROUP BY aligned to [fromMs, toMs]
+            var rawFromMs = Math.Max(fromMs, watermarkMs + 1);
+            if (rawFromMs <= toMs)
+            {
+                await using (var rawAggCmd = conn.CreateCommand())
+                {
+                    rawAggCmd.CommandText = """
+                        SELECT (@align_base + ((timestamp_unix_ms - @align_base) / @bsize) * @bsize) AS bms,
+                               AVG(p_total_watts), MIN(p_total_watts), MAX(p_total_watts),
+                               COALESCE(SUM(delta_kwh * 1000.0), 0.0),
+                               MAX(tariff_version_id), COUNT(*)
+                        FROM samples_raw
+                        WHERE timestamp_unix_ms >= @raw_from_ms AND timestamp_unix_ms <= @to_ms
+                        GROUP BY bms
+                        ORDER BY bms ASC;
+                        """;
+                    rawAggCmd.Parameters.AddWithValue("@align_base", alignBaseMs);
+                    rawAggCmd.Parameters.AddWithValue("@bsize", targetBucketMs);
+                    rawAggCmd.Parameters.AddWithValue("@raw_from_ms", rawFromMs);
+                    rawAggCmd.Parameters.AddWithValue("@to_ms", toMs);
+
+                    await using var reader = await rawAggCmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                    {
+                        var bms = reader.GetInt64(0);
+                        var avg = reader.GetDouble(1);
+                        var min = reader.GetDouble(2);
+                        var max = reader.GetDouble(3);
+                        var energyWh = reader.GetDouble(4);
+                        var tariff = reader.IsDBNull(5) ? EvnReferenceSeeds.Decision2892VersionId : reader.GetString(5);
+                        var cnt = Math.Max(1L, reader.GetInt64(6));
+
+                        if (!mergedBuckets.TryGetValue(bms, out var acc))
+                        {
+                            mergedBuckets[bms] = new BucketAccumulator(bms, avg, min, max, energyWh, 0m, tariff, cnt);
+                        }
+                        else
+                        {
+                            acc.Add(avg, min, max, energyWh, 0m, tariff, cnt);
+                        }
+                    }
+                }
+
+                await using (var costCmd = conn.CreateCommand())
+                {
+                    costCmd.CommandText = """
+                        SELECT (@align_base + ((timestamp_unix_ms - @align_base) / @bsize) * @bsize) AS bms, cost_vnd
+                        FROM samples_raw
+                        WHERE timestamp_unix_ms >= @raw_from_ms AND timestamp_unix_ms <= @to_ms
+                          AND cost_vnd != '0';
+                        """;
+                    costCmd.Parameters.AddWithValue("@align_base", alignBaseMs);
+                    costCmd.Parameters.AddWithValue("@bsize", targetBucketMs);
+                    costCmd.Parameters.AddWithValue("@raw_from_ms", rawFromMs);
+                    costCmd.Parameters.AddWithValue("@to_ms", toMs);
+
+                    await using var costReader = await costCmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                    while (await costReader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                    {
+                        var bms = costReader.GetInt64(0);
+                        if (mergedBuckets.TryGetValue(bms, out var acc))
+                        {
+                            acc.AddCostOnly(ParseDecimal(costReader.GetString(1)));
+                        }
+                    }
+                }
+            }
+
+            foreach (var acc in mergedBuckets.Values)
+            {
                 buckets.Add(new RollupBucket(
-                    DateTimeOffset.FromUnixTimeMilliseconds(tsMs),
-                    reader.GetDouble(1),
-                    reader.GetDouble(2),
-                    reader.GetDouble(3),
-                    reader.GetDouble(4),
-                    ParseDecimal(reader.GetString(5)),
-                    reader.GetString(6),
-                    reader.GetInt32(7)));
+                    DateTimeOffset.FromUnixTimeMilliseconds(acc.BucketMs),
+                    acc.AvgWatts,
+                    acc.MinWatts,
+                    acc.MaxWatts,
+                    acc.EnergyWh,
+                    acc.CostVnd,
+                    acc.TariffVersionId,
+                    (int)Math.Min(int.MaxValue, acc.SampleCount)));
             }
         }
 
@@ -544,14 +673,26 @@ public sealed class SqliteTelemetryDatabase : ITelemetryDatabase, IAsyncDisposab
         ThrowIfDisposed();
         var fromMs = fromUtc.ToUnixTimeMilliseconds();
         var toMs = toUtc.ToUnixTimeMilliseconds();
-        var dayFromMs = FloorBucket(fromMs, DayMs);
-        var dayToMs = FloorBucket(toMs, DayMs);
 
         await using var conn = await OpenConfiguredConnectionAsync(cancellationToken).ConfigureAwait(false);
         var map = new Dictionary<string, AppAggregate>(StringComparer.OrdinalIgnoreCase);
 
-        await using (var rawCmd = conn.CreateCommand())
+        // Query exact unpurged raw samples directly so sub-day (e.g. 1h) and timezone-offset (+07:00)
+        // ranges never leak earlier hours of the same UTC day from app_rollups_day.
+        long? minRawTs = null;
+        await using (var minCmd = conn.CreateCommand())
         {
+            minCmd.CommandText = "SELECT MIN(timestamp_unix_ms) FROM app_energy_samples;";
+            var scalar = await minCmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+            if (scalar is not null && scalar != DBNull.Value)
+            {
+                minRawTs = Convert.ToInt64(scalar);
+            }
+        }
+
+        if (minRawTs.HasValue && fromMs <= toMs)
+        {
+            await using var rawCmd = conn.CreateCommand();
             rawCmd.CommandText = """
                 SELECT process_name, MAX(pid), AVG(cpu_percent), AVG(gpu_percent), AVG(disk_bytes_per_sec),
                        AVG(memory_mb), SUM(attributed_watts), SUM(energy_wh), COUNT(*)
@@ -578,16 +719,20 @@ public sealed class SqliteTelemetryDatabase : ITelemetryDatabase, IAsyncDisposab
             }
         }
 
-        await using (var dayCmd = conn.CreateCommand())
+        // Only pull complete, already-purged UTC days strictly within [fromMs, min(toMs, minRawTs - 1)].
+        var purgedCeilingMs = minRawTs.HasValue ? Math.Min(toMs, minRawTs.Value - 1) : toMs;
+        if (fromMs <= purgedCeilingMs)
         {
+            await using var dayCmd = conn.CreateCommand();
             dayCmd.CommandText = """
                 SELECT process_name, SUM(avg_watts * sample_count), SUM(energy_wh), SUM(sample_count)
                 FROM app_rollups_day
-                WHERE bucket_day_unix_ms >= @day_from AND bucket_day_unix_ms <= @day_to
+                WHERE bucket_day_unix_ms >= @from_ms
+                  AND (bucket_day_unix_ms + 86399999) <= @purged_ceiling_ms
                 GROUP BY process_name;
                 """;
-            dayCmd.Parameters.AddWithValue("@day_from", dayFromMs);
-            dayCmd.Parameters.AddWithValue("@day_to", dayToMs);
+            dayCmd.Parameters.AddWithValue("@from_ms", fromMs);
+            dayCmd.Parameters.AddWithValue("@purged_ceiling_ms", purgedCeilingMs);
 
             await using var reader = await dayCmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
             while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
@@ -736,7 +881,7 @@ public sealed class SqliteTelemetryDatabase : ITelemetryDatabase, IAsyncDisposab
             var loaded = JsonSerializer.Deserialize<AppSettings>(json, JsonOptions);
             if (loaded is not null)
             {
-                return loaded;
+                return SchemaMigrations.MigrateV1AppSettings(loaded);
             }
         }
 
@@ -853,6 +998,36 @@ public sealed class SqliteTelemetryDatabase : ITelemetryDatabase, IAsyncDisposab
         }
     }
 
+    public async Task MaterializeIncrementalRollupsAsync(
+        DateTimeOffset nowUtc,
+        CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        var materializeUpToMs = FloorBucket(nowUtc.ToUnixTimeMilliseconds(), MinuteMs) - 1;
+
+        await _writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await using var conn = await OpenConfiguredConnectionAsync(cancellationToken).ConfigureAwait(false);
+            await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await MaterializeRawAndComponentsIncrementalAsync(conn, tx, materializeUpToMs, cancellationToken).ConfigureAwait(false);
+                await MaterializeAppSamplesIncrementalAsync(conn, tx, materializeUpToMs, cancellationToken).ConfigureAwait(false);
+                await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+                throw;
+            }
+        }
+        finally
+        {
+            _writeGate.Release();
+        }
+    }
+
     public async Task RunRetentionAndRollupAsync(
         DateTimeOffset nowUtc,
         AppSettings settings,
@@ -863,6 +1038,8 @@ public sealed class SqliteTelemetryDatabase : ITelemetryDatabase, IAsyncDisposab
         var appCutoffMs = nowUtc.AddDays(-Math.Max(1, settings.AppRetentionDays)).ToUnixTimeMilliseconds();
         var minuteCutoffMs = nowUtc.AddDays(-Math.Max(1, settings.MinuteRetentionDays)).ToUnixTimeMilliseconds();
         var hourCutoffMs = nowUtc.AddDays(-Math.Max(1, settings.HourRetentionDays)).ToUnixTimeMilliseconds();
+        var materializeUpToMs = Math.Max(rawCutoffMs - 1, FloorBucket(nowUtc.ToUnixTimeMilliseconds(), MinuteMs) - 1);
+        var appMaterializeUpToMs = Math.Max(appCutoffMs - 1, FloorBucket(nowUtc.ToUnixTimeMilliseconds(), MinuteMs) - 1);
 
         await _writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -871,8 +1048,10 @@ public sealed class SqliteTelemetryDatabase : ITelemetryDatabase, IAsyncDisposab
             await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                await RollupRawAndComponentsAsync(conn, tx, rawCutoffMs, cancellationToken).ConfigureAwait(false);
-                await RollupAppSamplesAsync(conn, tx, appCutoffMs, cancellationToken).ConfigureAwait(false);
+                await MaterializeRawAndComponentsIncrementalAsync(conn, tx, materializeUpToMs, cancellationToken).ConfigureAwait(false);
+                await DeleteExpiredRawAndComponentsAsync(conn, tx, rawCutoffMs, cancellationToken).ConfigureAwait(false);
+                await MaterializeAppSamplesIncrementalAsync(conn, tx, appMaterializeUpToMs, cancellationToken).ConfigureAwait(false);
+                await DeleteExpiredAppSamplesAsync(conn, tx, appCutoffMs, cancellationToken).ConfigureAwait(false);
                 await RollupBucketTableAsync(conn, tx, "rollups_minute", "rollups_hour", minuteCutoffMs, HourMs, cancellationToken).ConfigureAwait(false);
                 await RollupBucketTableAsync(conn, tx, "rollups_hour", "rollups_day", hourCutoffMs, DayMs, cancellationToken).ConfigureAwait(false);
 
@@ -1004,6 +1183,7 @@ public sealed class SqliteTelemetryDatabase : ITelemetryDatabase, IAsyncDisposab
         var fromMs = fromUtc.ToUnixTimeMilliseconds();
         var toMs = toUtc.ToUnixTimeMilliseconds();
         await using var conn = await OpenConfiguredConnectionAsync(cancellationToken).ConfigureAwait(false);
+        var watermarkMs = await ReadWatermarkAsync(conn, null, SchemaMigrations.RollupWatermarkKey, cancellationToken).ConfigureAwait(false);
 
         double totalWh = 0;
         double weightedWatts = 0;
@@ -1011,65 +1191,91 @@ public sealed class SqliteTelemetryDatabase : ITelemetryDatabase, IAsyncDisposab
         double peakWatts = 0;
         decimal totalCost = 0m;
 
-        // Combine non-overlapping tiers: raw samples + rolled-up minutes/hours/days inside range.
-        // Because retention deletes old rows after rolling up, each timestamp exists in at most one tier
-        // except partial boundary buckets that were not yet deleted; track rolled bucket ranges cleanly.
-        await using (var rawCmd = conn.CreateCommand())
+        // Combine non-overlapping tiers: unmaterialized raw tail (> watermarkMs) + materialized rollups (<= watermarkMs).
+        var rawFromMs = Math.Max(fromMs, watermarkMs + 1);
+        if (rawFromMs <= toMs)
         {
-            rawCmd.CommandText = """
-                SELECT COALESCE(SUM(delta_kwh * 1000.0), 0.0), COALESCE(SUM(p_total_watts), 0.0),
-                       COUNT(*), COALESCE(MAX(p_total_watts), 0.0), cost_vnd
-                FROM samples_raw
-                WHERE timestamp_unix_ms >= @from_ms AND timestamp_unix_ms <= @to_ms
-                GROUP BY cost_vnd;
-                """;
-            rawCmd.Parameters.AddWithValue("@from_ms", fromMs);
-            rawCmd.Parameters.AddWithValue("@to_ms", toMs);
-            // Actually fetch per-row only if cost_vnd varies; simpler single scan:
-        }
-
-        await using (var rawScan = conn.CreateCommand())
-        {
-            rawScan.CommandText = """
-                SELECT delta_kwh * 1000.0, p_total_watts, cost_vnd
-                FROM samples_raw
-                WHERE timestamp_unix_ms >= @from_ms AND timestamp_unix_ms <= @to_ms;
-                """;
-            rawScan.Parameters.AddWithValue("@from_ms", fromMs);
-            rawScan.Parameters.AddWithValue("@to_ms", toMs);
-            await using var r = await rawScan.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-            while (await r.ReadAsync(cancellationToken).ConfigureAwait(false))
+            await using (var rawAgg = conn.CreateCommand())
             {
-                totalWh += r.GetDouble(0);
-                var w = r.GetDouble(1);
-                weightedWatts += w;
-                totalCount++;
-                if (w > peakWatts) peakWatts = w;
-                totalCost += ParseDecimal(r.GetString(2));
+                rawAgg.CommandText = """
+                    SELECT COALESCE(SUM(delta_kwh * 1000.0), 0.0),
+                           COALESCE(SUM(p_total_watts), 0.0),
+                           COUNT(*),
+                           COALESCE(MAX(p_total_watts), 0.0)
+                    FROM samples_raw
+                    WHERE timestamp_unix_ms >= @from_ms AND timestamp_unix_ms <= @to_ms;
+                    """;
+                rawAgg.Parameters.AddWithValue("@from_ms", rawFromMs);
+                rawAgg.Parameters.AddWithValue("@to_ms", toMs);
+                await using var r = await rawAgg.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                if (await r.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    totalWh += r.GetDouble(0);
+                    weightedWatts += r.GetDouble(1);
+                    totalCount += r.GetInt64(2);
+                    peakWatts = Math.Max(peakWatts, r.GetDouble(3));
+                }
+            }
+
+            await using (var rawCost = conn.CreateCommand())
+            {
+                rawCost.CommandText = """
+                    SELECT cost_vnd, COUNT(*)
+                    FROM samples_raw
+                    WHERE timestamp_unix_ms >= @from_ms AND timestamp_unix_ms <= @to_ms
+                      AND cost_vnd != '0'
+                    GROUP BY cost_vnd;
+                    """;
+                rawCost.Parameters.AddWithValue("@from_ms", rawFromMs);
+                rawCost.Parameters.AddWithValue("@to_ms", toMs);
+                await using var r = await rawCost.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                while (await r.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    totalCost += ParseDecimal(r.GetString(0)) * r.GetInt64(1);
+                }
             }
         }
 
         foreach (var table in new[] { "rollups_minute", "rollups_hour", "rollups_day" })
         {
-            await using var rCmd = conn.CreateCommand();
-            rCmd.CommandText = $"""
-                SELECT energy_wh, avg_watts, max_watts, cost_vnd, sample_count
-                FROM {table}
-                WHERE bucket_start_unix_ms >= @from_ms AND bucket_start_unix_ms <= @to_ms;
-                """;
-            rCmd.Parameters.AddWithValue("@from_ms", fromMs);
-            rCmd.Parameters.AddWithValue("@to_ms", toMs);
-            await using var r = await rCmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-            while (await r.ReadAsync(cancellationToken).ConfigureAwait(false))
+            await using (var rAgg = conn.CreateCommand())
             {
-                totalWh += r.GetDouble(0);
-                var avgW = r.GetDouble(1);
-                var maxW = r.GetDouble(2);
-                var cnt = Math.Max(1, r.GetInt64(4));
-                weightedWatts += avgW * cnt;
-                totalCount += cnt;
-                if (maxW > peakWatts) peakWatts = maxW;
-                totalCost += ParseDecimal(r.GetString(3));
+                rAgg.CommandText = $"""
+                    SELECT COALESCE(SUM(energy_wh), 0.0),
+                           COALESCE(SUM(avg_watts * sample_count), 0.0),
+                           COALESCE(SUM(sample_count), 0),
+                           COALESCE(MAX(max_watts), 0.0)
+                    FROM {table}
+                    WHERE bucket_start_unix_ms >= @from_ms AND bucket_start_unix_ms <= @to_ms;
+                    """;
+                rAgg.Parameters.AddWithValue("@from_ms", fromMs);
+                rAgg.Parameters.AddWithValue("@to_ms", toMs);
+                await using var r = await rAgg.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                if (await r.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    totalWh += r.GetDouble(0);
+                    weightedWatts += r.GetDouble(1);
+                    totalCount += r.GetInt64(2);
+                    peakWatts = Math.Max(peakWatts, r.GetDouble(3));
+                }
+            }
+
+            await using (var rCost = conn.CreateCommand())
+            {
+                rCost.CommandText = $"""
+                    SELECT cost_vnd, COUNT(*)
+                    FROM {table}
+                    WHERE bucket_start_unix_ms >= @from_ms AND bucket_start_unix_ms <= @to_ms
+                      AND cost_vnd != '0'
+                    GROUP BY cost_vnd;
+                    """;
+                rCost.Parameters.AddWithValue("@from_ms", fromMs);
+                rCost.Parameters.AddWithValue("@to_ms", toMs);
+                await using var r = await rCost.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                while (await r.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    totalCost += ParseDecimal(r.GetString(0)) * r.GetInt64(1);
+                }
             }
         }
 
@@ -1100,32 +1306,209 @@ public sealed class SqliteTelemetryDatabase : ITelemetryDatabase, IAsyncDisposab
         }
 
         await using var conn = await OpenConfiguredConnectionAsync(cancellationToken).ConfigureAwait(false);
+        var watermarkMs = await ReadWatermarkAsync(conn, null, SchemaMigrations.RollupWatermarkKey, cancellationToken).ConfigureAwait(false);
+        var rawFromMs = Math.Max(fromMs, watermarkMs + 1);
+        long tzOffsetMs = (long)tz.BaseUtcOffset.TotalMilliseconds;
 
-        async Task AccumulateAsync(string sql)
+        async Task AccumulateGroupedByDayAsync(string table, string tsCol, string energyExpr, long effectiveFromMs)
         {
-            await using var cmd = conn.CreateCommand();
-            cmd.CommandText = sql;
-            cmd.Parameters.AddWithValue("@from_ms", fromMs);
-            cmd.Parameters.AddWithValue("@to_ms", toMs);
-            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            if (effectiveFromMs > toMs)
             {
-                var tsMs = reader.GetInt64(0);
-                var kwh = reader.GetDouble(1);
-                var localDate = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(DateTimeOffset.FromUnixTimeMilliseconds(tsMs), tz).DateTime);
-                if (dailyKwh.ContainsKey(localDate))
+                return;
+            }
+
+            await using var cmd = conn.CreateCommand();
+            if (!tz.SupportsDaylightSavingTime)
+            {
+                cmd.CommandText = $"""
+                    SELECT (({tsCol} + @tz_offset_ms) / 86400000) AS day_idx,
+                           COALESCE(SUM({energyExpr}), 0.0)
+                    FROM {table}
+                    WHERE {tsCol} >= @from_ms AND {tsCol} <= @to_ms
+                    GROUP BY day_idx;
+                    """;
+                cmd.Parameters.AddWithValue("@tz_offset_ms", tzOffsetMs);
+                cmd.Parameters.AddWithValue("@from_ms", effectiveFromMs);
+                cmd.Parameters.AddWithValue("@to_ms", toMs);
+
+                await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
                 {
-                    dailyKwh[localDate] += kwh;
+                    var dayIdx = reader.GetInt64(0);
+                    var kwh = reader.GetDouble(1);
+                    var localDate = DateOnly.FromDateTime(DateTimeOffset.UnixEpoch.AddDays(dayIdx).UtcDateTime);
+                    if (dailyKwh.ContainsKey(localDate))
+                    {
+                        dailyKwh[localDate] += kwh;
+                    }
+                }
+            }
+            else
+            {
+                cmd.CommandText = $"""
+                    SELECT (({tsCol} / 3600000) * 3600000) AS hour_ms,
+                           COALESCE(SUM({energyExpr}), 0.0)
+                    FROM {table}
+                    WHERE {tsCol} >= @from_ms AND {tsCol} <= @to_ms
+                    GROUP BY hour_ms;
+                    """;
+                cmd.Parameters.AddWithValue("@from_ms", effectiveFromMs);
+                cmd.Parameters.AddWithValue("@to_ms", toMs);
+
+                await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    var hourMs = reader.GetInt64(0);
+                    var kwh = reader.GetDouble(1);
+                    var localDate = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(DateTimeOffset.FromUnixTimeMilliseconds(hourMs), tz).DateTime);
+                    if (dailyKwh.ContainsKey(localDate))
+                    {
+                        dailyKwh[localDate] += kwh;
+                    }
                 }
             }
         }
 
-        await AccumulateAsync("SELECT timestamp_unix_ms, delta_kwh FROM samples_raw WHERE timestamp_unix_ms >= @from_ms AND timestamp_unix_ms <= @to_ms;").ConfigureAwait(false);
-        await AccumulateAsync("SELECT bucket_start_unix_ms, energy_wh / 1000.0 FROM rollups_minute WHERE bucket_start_unix_ms >= @from_ms AND bucket_start_unix_ms <= @to_ms;").ConfigureAwait(false);
-        await AccumulateAsync("SELECT bucket_start_unix_ms, energy_wh / 1000.0 FROM rollups_hour WHERE bucket_start_unix_ms >= @from_ms AND bucket_start_unix_ms <= @to_ms;").ConfigureAwait(false);
-        await AccumulateAsync("SELECT bucket_start_unix_ms, energy_wh / 1000.0 FROM rollups_day WHERE bucket_start_unix_ms >= @from_ms AND bucket_start_unix_ms <= @to_ms;").ConfigureAwait(false);
+        await AccumulateGroupedByDayAsync("samples_raw", "timestamp_unix_ms", "delta_kwh", rawFromMs).ConfigureAwait(false);
+        await AccumulateGroupedByDayAsync("rollups_minute", "bucket_start_unix_ms", "energy_wh / 1000.0", fromMs).ConfigureAwait(false);
+        await AccumulateGroupedByDayAsync("rollups_hour", "bucket_start_unix_ms", "energy_wh / 1000.0", fromMs).ConfigureAwait(false);
+        await AccumulateGroupedByDayAsync("rollups_day", "bucket_start_unix_ms", "energy_wh / 1000.0", fromMs).ConfigureAwait(false);
 
         return dailyKwh.Select(kvp => new DailyEnergySlice(kvp.Key, (decimal)kvp.Value)).ToList();
+    }
+
+    public async Task<TelemetryCoverageSummary?> GetTelemetryCoverageAsync(
+        DateTimeOffset fromUtc,
+        DateTimeOffset toUtc,
+        TimeZoneInfo? timeZone = null,
+        CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        var tz = timeZone ?? EvnReferenceSeeds.GetVietnamTimeZone();
+        var fromMs = fromUtc.ToUnixTimeMilliseconds();
+        var toMs = toUtc.ToUnixTimeMilliseconds();
+
+        await using var conn = await OpenConfiguredConnectionAsync(cancellationToken).ConfigureAwait(false);
+        var watermarkMs = await ReadWatermarkAsync(conn, null, SchemaMigrations.RollupWatermarkKey, cancellationToken).ConfigureAwait(false);
+        var rawFromMs = Math.Max(fromMs, watermarkMs + 1);
+        long tzOffsetMs = (long)tz.BaseUtcOffset.TotalMilliseconds;
+
+        double validHours = 0.0;
+        long? earliestTsMs = null;
+        var activeDays = new SortedSet<DateOnly>();
+
+        void TrackTs(long tsMs)
+        {
+            if (!earliestTsMs.HasValue || tsMs < earliestTsMs.Value)
+            {
+                earliestTsMs = tsMs;
+            }
+        }
+
+        // 1. Unmaterialized raw tail (> watermarkMs) excluding GapSkipped
+        if (rawFromMs <= toMs)
+        {
+            await using (var rawHoursCmd = conn.CreateCommand())
+            {
+                rawHoursCmd.CommandText = """
+                    SELECT COALESCE(SUM(delta_time_seconds), 0.0) / 3600.0,
+                           MIN(timestamp_unix_ms)
+                    FROM samples_raw
+                    WHERE timestamp_unix_ms >= @from_ms AND timestamp_unix_ms <= @to_ms
+                      AND integration_method != @gap_skipped;
+                    """;
+                rawHoursCmd.Parameters.AddWithValue("@from_ms", rawFromMs);
+                rawHoursCmd.Parameters.AddWithValue("@to_ms", toMs);
+                rawHoursCmd.Parameters.AddWithValue("@gap_skipped", (int)IntegrationMethod.GapSkipped);
+
+                await using var r = await rawHoursCmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                if (await r.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    validHours += r.GetDouble(0);
+                    if (!r.IsDBNull(1))
+                    {
+                        TrackTs(r.GetInt64(1));
+                    }
+                }
+            }
+
+            await using (var rawDaysCmd = conn.CreateCommand())
+            {
+                rawDaysCmd.CommandText = """
+                    SELECT DISTINCT ((timestamp_unix_ms + @tz_offset_ms) / 86400000)
+                    FROM samples_raw
+                    WHERE timestamp_unix_ms >= @from_ms AND timestamp_unix_ms <= @to_ms
+                      AND integration_method != @gap_skipped;
+                    """;
+                rawDaysCmd.Parameters.AddWithValue("@tz_offset_ms", tzOffsetMs);
+                rawDaysCmd.Parameters.AddWithValue("@from_ms", rawFromMs);
+                rawDaysCmd.Parameters.AddWithValue("@to_ms", toMs);
+                rawDaysCmd.Parameters.AddWithValue("@gap_skipped", (int)IntegrationMethod.GapSkipped);
+
+                await using var r = await rawDaysCmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                while (await r.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    activeDays.Add(DateOnly.FromDateTime(DateTimeOffset.UnixEpoch.AddDays(r.GetInt64(0)).UtcDateTime));
+                }
+            }
+        }
+
+        // 2. Materialized rollup tiers (strictly disjoint)
+        foreach (var (table, hoursPerBucket) in new[]
+        {
+            ("rollups_minute", 1.0 / 60.0),
+            ("rollups_hour", 1.0),
+            ("rollups_day", 24.0)
+        })
+        {
+            await using (var rCmd = conn.CreateCommand())
+            {
+                rCmd.CommandText = $"""
+                    SELECT COUNT(*) * @h_per_bucket, MIN(bucket_start_unix_ms)
+                    FROM {table}
+                    WHERE bucket_start_unix_ms >= @from_ms AND bucket_start_unix_ms <= @to_ms
+                      AND sample_count > 0;
+                    """;
+                rCmd.Parameters.AddWithValue("@h_per_bucket", hoursPerBucket);
+                rCmd.Parameters.AddWithValue("@from_ms", fromMs);
+                rCmd.Parameters.AddWithValue("@to_ms", toMs);
+
+                await using var r = await rCmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                if (await r.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    validHours += r.GetDouble(0);
+                    if (!r.IsDBNull(1))
+                    {
+                        TrackTs(r.GetInt64(1));
+                    }
+                }
+            }
+
+            await using (var rDays = conn.CreateCommand())
+            {
+                rDays.CommandText = $"""
+                    SELECT DISTINCT ((bucket_start_unix_ms + @tz_offset_ms) / 86400000)
+                    FROM {table}
+                    WHERE bucket_start_unix_ms >= @from_ms AND bucket_start_unix_ms <= @to_ms
+                      AND sample_count > 0;
+                    """;
+                rDays.Parameters.AddWithValue("@tz_offset_ms", tzOffsetMs);
+                rDays.Parameters.AddWithValue("@from_ms", fromMs);
+                rDays.Parameters.AddWithValue("@to_ms", toMs);
+
+                await using var r = await rDays.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                while (await r.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    activeDays.Add(DateOnly.FromDateTime(DateTimeOffset.UnixEpoch.AddDays(r.GetInt64(0)).UtcDateTime));
+                }
+            }
+        }
+
+        DateOnly? firstDate = earliestTsMs.HasValue
+            ? DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(DateTimeOffset.FromUnixTimeMilliseconds(earliestTsMs.Value), tz).DateTime)
+            : null;
+
+        return new TelemetryCoverageSummary(validHours, activeDays.Count, firstDate);
     }
 
     public async Task SaveCalibrationProfileAsync(CalibrationProfile profile, CancellationToken cancellationToken = default)
@@ -1211,55 +1594,86 @@ public sealed class SqliteTelemetryDatabase : ITelemetryDatabase, IAsyncDisposab
         return list;
     }
 
-    private async Task RollupRawAndComponentsAsync(
+    private async Task MaterializeRawAndComponentsIncrementalAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
-        long rawCutoffMs,
+        long materializeUpToMs,
         CancellationToken cancellationToken)
     {
-        var rawRows = new List<(long Id, long TsMs, double Watts, double EnergyWh, decimal CostVnd, string TariffId)>();
-        await using (var selectRaw = conn.CreateCommand())
-        {
-            selectRaw.Transaction = tx;
-            selectRaw.CommandText = """
-                SELECT id, timestamp_unix_ms, p_total_watts, delta_kwh * 1000.0, cost_vnd, tariff_version_id
-                FROM samples_raw
-                WHERE timestamp_unix_ms < @cutoff;
-                """;
-            selectRaw.Parameters.AddWithValue("@cutoff", rawCutoffMs);
-            await using var reader = await selectRaw.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-            {
-                rawRows.Add((
-                    reader.GetInt64(0),
-                    reader.GetInt64(1),
-                    reader.GetDouble(2),
-                    reader.GetDouble(3),
-                    ParseDecimal(reader.GetString(4)),
-                    reader.GetString(5)));
-            }
-        }
-
-        if (rawRows.Count == 0)
+        var watermarkMs = await ReadWatermarkAsync(conn, tx, SchemaMigrations.RollupWatermarkKey, cancellationToken).ConfigureAwait(false);
+        if (materializeUpToMs <= watermarkMs)
         {
             return;
         }
 
-        var expectedRawEnergyWh = rawRows.Sum(r => r.EnergyWh);
-        var expectedRawCostVnd = rawRows.Sum(r => r.CostVnd);
-
+        long maxProcessedTsMs = watermarkMs;
+        double expectedRawEnergyWh = 0.0;
         var minuteGroups = new Dictionary<long, BucketAccumulator>();
-        foreach (var r in rawRows)
+
+        await using (var aggCmd = conn.CreateCommand())
         {
-            var bucketMs = FloorBucket(r.TsMs, MinuteMs);
-            if (!minuteGroups.TryGetValue(bucketMs, out var acc))
+            aggCmd.Transaction = tx;
+            aggCmd.CommandText = """
+                SELECT (timestamp_unix_ms - (timestamp_unix_ms % @m_ms)) AS bms,
+                       AVG(p_total_watts), MIN(p_total_watts), MAX(p_total_watts),
+                       COALESCE(SUM(delta_kwh * 1000.0), 0.0),
+                       MAX(tariff_version_id), COUNT(*),
+                       MAX(timestamp_unix_ms)
+                FROM samples_raw
+                WHERE timestamp_unix_ms > @wm AND timestamp_unix_ms <= @up_to
+                GROUP BY bms;
+                """;
+            aggCmd.Parameters.AddWithValue("@m_ms", MinuteMs);
+            aggCmd.Parameters.AddWithValue("@wm", watermarkMs);
+            aggCmd.Parameters.AddWithValue("@up_to", materializeUpToMs);
+
+            await using var reader = await aggCmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
-                acc = new BucketAccumulator(bucketMs, r.Watts, r.Watts, r.Watts, r.EnergyWh, r.CostVnd, r.TariffId, 1);
-                minuteGroups[bucketMs] = acc;
+                var bms = reader.GetInt64(0);
+                var avg = reader.GetDouble(1);
+                var min = reader.GetDouble(2);
+                var max = reader.GetDouble(3);
+                var energyWh = reader.GetDouble(4);
+                var tariff = reader.IsDBNull(5) ? EvnReferenceSeeds.Decision2892VersionId : reader.GetString(5);
+                var cnt = reader.GetInt64(6);
+                var maxTs = reader.GetInt64(7);
+
+                if (maxTs > maxProcessedTsMs) maxProcessedTsMs = maxTs;
+                expectedRawEnergyWh += energyWh;
+                minuteGroups[bms] = new BucketAccumulator(bms, avg, min, max, energyWh, 0m, tariff, cnt);
             }
-            else
+        }
+
+        if (minuteGroups.Count == 0)
+        {
+            return;
+        }
+
+        decimal expectedRawCostVnd = 0m;
+        await using (var costCmd = conn.CreateCommand())
+        {
+            costCmd.Transaction = tx;
+            costCmd.CommandText = """
+                SELECT (timestamp_unix_ms - (timestamp_unix_ms % @m_ms)) AS bms, cost_vnd
+                FROM samples_raw
+                WHERE timestamp_unix_ms > @wm AND timestamp_unix_ms <= @up_to
+                  AND cost_vnd != '0';
+                """;
+            costCmd.Parameters.AddWithValue("@m_ms", MinuteMs);
+            costCmd.Parameters.AddWithValue("@wm", watermarkMs);
+            costCmd.Parameters.AddWithValue("@up_to", materializeUpToMs);
+
+            await using var reader = await costCmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
-                acc.Add(r.Watts, r.Watts, r.Watts, r.EnergyWh, r.CostVnd, r.TariffId, 1);
+                var bms = reader.GetInt64(0);
+                var cost = ParseDecimal(reader.GetString(1));
+                expectedRawCostVnd += cost;
+                if (minuteGroups.TryGetValue(bms, out var acc))
+                {
+                    acc.AddCostOnly(cost);
+                }
             }
         }
 
@@ -1278,49 +1692,50 @@ public sealed class SqliteTelemetryDatabase : ITelemetryDatabase, IAsyncDisposab
             throw new InvalidOperationException($"Cost conservation check failed during samples_raw -> rollups_minute: expected {expectedRawCostVnd}, rolled {rolledRawCostVnd}.");
         }
 
-        var compRows = new List<(long TsMs, string DevId, string CompId, string Name, int Category, double Watts, double EnergyWh)>();
+        // Incremental component_samples_raw -> component_rollups_day via SQL GROUP BY
+        double expectedCompEnergyWh = 0.0;
+        var compGroups = new List<ComponentBucketAccumulator>();
         await using (var selectComp = conn.CreateCommand())
         {
             selectComp.Transaction = tx;
             selectComp.CommandText = """
-                SELECT c.timestamp_unix_ms, c.device_id, c.component_id, c.sensor_name, c.category, COALESCE(c.power_watts, 0.0), c.energy_wh
+                SELECT (c.timestamp_unix_ms - (c.timestamp_unix_ms % @d_ms)) AS day_ms,
+                       c.device_id, c.component_id, MAX(c.sensor_name), MAX(c.category),
+                       AVG(COALESCE(c.power_watts, 0.0)),
+                       MIN(COALESCE(c.power_watts, 0.0)),
+                       MAX(COALESCE(c.power_watts, 0.0)),
+                       COALESCE(SUM(c.energy_wh), 0.0),
+                       COUNT(*)
                 FROM component_samples_raw c
                 INNER JOIN samples_raw s ON s.id = c.sample_id
-                WHERE s.timestamp_unix_ms < @cutoff;
+                WHERE s.timestamp_unix_ms > @wm AND s.timestamp_unix_ms <= @up_to
+                GROUP BY day_ms, c.device_id, c.component_id;
                 """;
-            selectComp.Parameters.AddWithValue("@cutoff", rawCutoffMs);
+            selectComp.Parameters.AddWithValue("@d_ms", DayMs);
+            selectComp.Parameters.AddWithValue("@wm", watermarkMs);
+            selectComp.Parameters.AddWithValue("@up_to", materializeUpToMs);
+
             await using var reader = await selectComp.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
             while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
-                compRows.Add((
+                var acc = new ComponentBucketAccumulator(
                     reader.GetInt64(0),
                     reader.GetString(1),
                     reader.GetString(2),
                     reader.GetString(3),
                     reader.GetInt32(4),
                     reader.GetDouble(5),
-                    reader.GetDouble(6)));
-            }
-        }
-
-        var expectedCompEnergyWh = compRows.Sum(c => c.EnergyWh);
-        var compGroups = new Dictionary<(long DayMs, string DevId, string CompId), ComponentBucketAccumulator>();
-        foreach (var c in compRows)
-        {
-            var dayMs = FloorBucket(c.TsMs, DayMs);
-            var key = (dayMs, c.DevId, c.CompId);
-            if (!compGroups.TryGetValue(key, out var acc))
-            {
-                compGroups[key] = new ComponentBucketAccumulator(dayMs, c.DevId, c.CompId, c.Name, c.Category, c.Watts, c.Watts, c.Watts, c.EnergyWh, 1);
-            }
-            else
-            {
-                acc.Add(c.Watts, c.EnergyWh);
+                    reader.GetDouble(6),
+                    reader.GetDouble(7),
+                    reader.GetDouble(8),
+                    reader.GetInt64(9));
+                expectedCompEnergyWh += acc.EnergyWh;
+                compGroups.Add(acc);
             }
         }
 
         double rolledCompEnergyWh = 0;
-        foreach (var g in compGroups.Values)
+        foreach (var g in compGroups)
         {
             await UpsertComponentRollupDayAsync(conn, tx, g, cancellationToken).ConfigureAwait(false);
             rolledCompEnergyWh += g.EnergyWh;
@@ -1328,6 +1743,15 @@ public sealed class SqliteTelemetryDatabase : ITelemetryDatabase, IAsyncDisposab
 
         VerifyEnergyConserved("component_samples_raw -> component_rollups_day", expectedCompEnergyWh, rolledCompEnergyWh);
 
+        await WriteWatermarkAsync(conn, tx, SchemaMigrations.RollupWatermarkKey, maxProcessedTsMs, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task DeleteExpiredRawAndComponentsAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        long rawCutoffMs,
+        CancellationToken cancellationToken)
+    {
         // Delete child rows BEFORE parent rows to satisfy FK constraint safely
         await using (var delChild = conn.CreateCommand())
         {
@@ -1349,65 +1773,120 @@ public sealed class SqliteTelemetryDatabase : ITelemetryDatabase, IAsyncDisposab
         }
     }
 
-    private async Task RollupAppSamplesAsync(
+    private async Task MaterializeAppSamplesIncrementalAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
-        long appCutoffMs,
+        long materializeUpToMs,
         CancellationToken cancellationToken)
     {
-        var rows = new List<(long TsMs, string Proc, double Watts, double EnergyWh)>();
-        await using (var selectCmd = conn.CreateCommand())
-        {
-            selectCmd.Transaction = tx;
-            selectCmd.CommandText = """
-                SELECT timestamp_unix_ms, process_name, attributed_watts, energy_wh
-                FROM app_energy_samples
-                WHERE timestamp_unix_ms < @cutoff;
-                """;
-            selectCmd.Parameters.AddWithValue("@cutoff", appCutoffMs);
-            await using var reader = await selectCmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-            {
-                rows.Add((reader.GetInt64(0), reader.GetString(1), reader.GetDouble(2), reader.GetDouble(3)));
-            }
-        }
-
-        if (rows.Count == 0)
+        var watermarkMs = await ReadWatermarkAsync(conn, tx, SchemaMigrations.AppRollupWatermarkKey, cancellationToken).ConfigureAwait(false);
+        if (materializeUpToMs <= watermarkMs)
         {
             return;
         }
 
-        var expectedEnergyWh = rows.Sum(r => r.EnergyWh);
-        var groups = new Dictionary<(long DayMs, string Proc), AppBucketAccumulator>();
-        foreach (var r in rows)
+        long maxAppTsMs = watermarkMs;
+        double expectedEnergyWh = 0.0;
+        var groups = new List<AppBucketAccumulator>();
+
+        await using (var selectCmd = conn.CreateCommand())
         {
-            var dayMs = FloorBucket(r.TsMs, DayMs);
-            var key = (dayMs, r.Proc);
-            if (!groups.TryGetValue(key, out var acc))
+            selectCmd.Transaction = tx;
+            selectCmd.CommandText = """
+                SELECT (timestamp_unix_ms - (timestamp_unix_ms % @d_ms)) AS day_ms,
+                       process_name,
+                       AVG(attributed_watts),
+                       MAX(attributed_watts),
+                       COALESCE(SUM(energy_wh), 0.0),
+                       COUNT(*),
+                       MAX(timestamp_unix_ms)
+                FROM app_energy_samples
+                WHERE timestamp_unix_ms > @wm AND timestamp_unix_ms <= @up_to
+                GROUP BY day_ms, process_name;
+                """;
+            selectCmd.Parameters.AddWithValue("@d_ms", DayMs);
+            selectCmd.Parameters.AddWithValue("@wm", watermarkMs);
+            selectCmd.Parameters.AddWithValue("@up_to", materializeUpToMs);
+
+            await using var reader = await selectCmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
-                groups[key] = new AppBucketAccumulator(dayMs, r.Proc, r.Watts, r.Watts, r.EnergyWh, 1);
-            }
-            else
-            {
-                acc.Add(r.Watts, r.EnergyWh);
+                var acc = new AppBucketAccumulator(
+                    reader.GetInt64(0),
+                    reader.GetString(1),
+                    reader.GetDouble(2),
+                    reader.GetDouble(3),
+                    reader.GetDouble(4),
+                    reader.GetInt64(5));
+                var maxTs = reader.GetInt64(6);
+                if (maxTs > maxAppTsMs) maxAppTsMs = maxTs;
+                expectedEnergyWh += acc.EnergyWh;
+                groups.Add(acc);
             }
         }
 
+        if (groups.Count == 0)
+        {
+            return;
+        }
+
         double rolledEnergyWh = 0;
-        foreach (var g in groups.Values)
+        foreach (var g in groups)
         {
             await UpsertAppRollupDayAsync(conn, tx, g, cancellationToken).ConfigureAwait(false);
             rolledEnergyWh += g.EnergyWh;
         }
 
         VerifyEnergyConserved("app_energy_samples -> app_rollups_day", expectedEnergyWh, rolledEnergyWh);
+        await WriteWatermarkAsync(conn, tx, SchemaMigrations.AppRollupWatermarkKey, maxAppTsMs, cancellationToken).ConfigureAwait(false);
+    }
 
+    private static async Task DeleteExpiredAppSamplesAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        long appCutoffMs,
+        CancellationToken cancellationToken)
+    {
+        // Delete only complete UTC days older than retention so partial UTC days stay intact in app_energy_samples.
+        var fullDayCutoffMs = FloorBucket(appCutoffMs, DayMs);
         await using var delCmd = conn.CreateCommand();
         delCmd.Transaction = tx;
         delCmd.CommandText = "DELETE FROM app_energy_samples WHERE timestamp_unix_ms < @cutoff;";
-        delCmd.Parameters.AddWithValue("@cutoff", appCutoffMs);
+        delCmd.Parameters.AddWithValue("@cutoff", fullDayCutoffMs);
         await delCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
+
+    private static async Task<long> ReadWatermarkAsync(
+        SqliteConnection conn,
+        SqliteTransaction? tx,
+        string key,
+        CancellationToken cancellationToken)
+    {
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "SELECT value_json FROM settings_kv WHERE key = @k LIMIT 1;";
+        cmd.Parameters.AddWithValue("@k", key);
+        var raw = await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+        if (raw is string text && long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var wm))
+        {
+            return wm;
+        }
+        return 0L;
+    }
+
+    private static Task WriteWatermarkAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string key,
+        long watermarkMs,
+        CancellationToken cancellationToken) =>
+        UpsertSettingKvAsync(
+            conn,
+            tx,
+            key,
+            watermarkMs.ToString(CultureInfo.InvariantCulture),
+            DateTimeOffset.UtcNow.ToString("O"),
+            cancellationToken);
 
     private async Task RollupBucketTableAsync(
         SqliteConnection conn,
@@ -2043,6 +2522,11 @@ public sealed class SqliteTelemetryDatabase : ITelemetryDatabase, IAsyncDisposab
             CostVnd += costVnd;
             TariffVersionId = tariffId;
             SampleCount = newTotal;
+        }
+
+        public void AddCostOnly(decimal costVnd)
+        {
+            CostVnd += costVnd;
         }
     }
 

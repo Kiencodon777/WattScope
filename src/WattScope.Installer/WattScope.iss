@@ -1,8 +1,8 @@
 ; WattScope – PC Energy Monitor (Inno Setup 6 Template)
 ; Optional template for external ISCC builds; native standalone WattScopeSetup.exe is built by scripts/package.ps1.
 
-#define MyAppName "WattScope – PC Energy Monitor"
-#define MyAppVersion "1.0.0"
+#define MyAppName "WattScope V2 – Giám sát điện năng PC"
+#define MyAppVersion "2.0.0"
 #define MyAppPublisher "WattScope"
 #define MyAppExeName "WattScope.exe"
 #define MySvcExeName "WattScope.BackgroundService.exe"
@@ -45,6 +45,7 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "sc.exe"; Parameters: "create WattScopeService binPath= ""\""{app}\{#MySvcExeName}\"" --service"" start= auto DisplayName= ""WattScope PC Energy Monitor Service"""; Flags: runhidden; Tasks: winservice; Check: IsAdminInstallMode
+Filename: "sc.exe"; Parameters: "failure WattScopeService reset= 86400 actions= restart/5000/restart/10000/restart/30000"; Flags: runhidden; Tasks: winservice; Check: IsAdminInstallMode
 Filename: "sc.exe"; Parameters: "start WattScopeService"; Flags: runhidden; Tasks: winservice; Check: IsAdminInstallMode
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
 

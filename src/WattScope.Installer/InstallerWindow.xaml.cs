@@ -22,7 +22,7 @@ public partial class InstallerWindow : Window
         ServiceCheck.IsEnabled = InstallOptions.IsElevated();
         if (!ServiceCheck.IsEnabled)
         {
-            ServiceCheck.Content = "Install & start Windows Service (run setup as Administrator to enable)";
+            ServiceCheck.Content = "Cài đặt Windows Service tự phục hồi (chạy với quyền Administrator để bật)";
         }
         PortableCheck.IsChecked = initialOptions.PortableMode;
         KeepDataRadio.IsChecked = initialOptions.KeepUserData;
@@ -38,18 +38,18 @@ public partial class InstallerWindow : Window
         {
             InstallPanel.Visibility = Visibility.Visible;
             UninstallPanel.Visibility = Visibility.Collapsed;
-            PrimaryButton.Content = "Install";
-            SwitchModeButton.Content = "Uninstall Existing...";
-            SubtitleText.Text = "Install WattScope – PC Energy Monitor (v1.0.0)";
+            PrimaryButton.Content = "Cài đặt";
+            SwitchModeButton.Content = "Gỡ cài đặt...";
+            SubtitleText.Text = $"Cài đặt WattScope V2 – Minimal Liquid Glass Edition (v{InstallEngine.AppVersion})";
         }
         else
         {
             UninstallDirBox.Text = InstallDirBox.Text;
             InstallPanel.Visibility = Visibility.Collapsed;
             UninstallPanel.Visibility = Visibility.Visible;
-            PrimaryButton.Content = "Uninstall";
-            SwitchModeButton.Content = "Back to Install";
-            SubtitleText.Text = "Uninstall WattScope – PC Energy Monitor";
+            PrimaryButton.Content = "Gỡ cài đặt";
+            SwitchModeButton.Content = "Quay lại Cài đặt";
+            SubtitleText.Text = $"Gỡ cài đặt WattScope V2 (v{InstallEngine.AppVersion})";
         }
     }
 
@@ -57,7 +57,7 @@ public partial class InstallerWindow : Window
     {
         var dlg = new OpenFolderDialog
         {
-            Title = "Select WattScope Installation Folder",
+            Title = "Chọn thư mục cài đặt WattScope V2",
             InitialDirectory = InstallDirBox.Text
         };
         if (dlg.ShowDialog(this) == true && !string.IsNullOrWhiteSpace(dlg.FolderName))
@@ -107,12 +107,12 @@ public partial class InstallerWindow : Window
             var (ok, summary) = await _engine.InstallAsync(opts, progress);
             StatusText.Text = summary;
             _completed = ok;
-            PrimaryButton.Content = ok ? "Finish" : "Retry";
+            PrimaryButton.Content = ok ? "Hoàn tất" : "Thử lại";
             PrimaryButton.IsEnabled = true;
             CloseButton.IsEnabled = !ok;
             if (!ok)
             {
-                MessageBox.Show(this, summary, "WattScope Setup", MessageBoxButton.OK, MessageBoxImage.Error);
+                MessageBox.Show(this, summary, "Cài đặt WattScope V2", MessageBoxButton.OK, MessageBoxImage.Error);
             }
         }
         else
@@ -127,12 +127,12 @@ public partial class InstallerWindow : Window
             var (ok, summary) = await _engine.UninstallAsync(opts, progress);
             StatusText.Text = summary;
             _completed = ok;
-            PrimaryButton.Content = ok ? "Finish" : "Retry";
+            PrimaryButton.Content = ok ? "Hoàn tất" : "Thử lại";
             PrimaryButton.IsEnabled = true;
             CloseButton.IsEnabled = !ok;
             if (!ok)
             {
-                MessageBox.Show(this, summary, "WattScope Uninstall", MessageBoxButton.OK, MessageBoxImage.Error);
+                MessageBox.Show(this, summary, "Gỡ cài đặt WattScope V2", MessageBoxButton.OK, MessageBoxImage.Error);
             }
         }
     }

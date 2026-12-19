@@ -17,8 +17,9 @@ namespace WattScope.Hardware;
 public sealed class DdcCiMonitorProvider : IHardwareSensorProvider
 {
     private const uint McCapsBrightness = 0x00000002;
+    private const byte VcpPowerMode = 0xD6;
     private const double DefaultMinWatts = 12.0;
-    private const double DefaultMaxWatts = 38.0;
+    private const double DefaultMaxWatts = 32.0;
     private const double DefaultStandbyWatts = 0.5;
     private const double DefaultFallbackBrightnessPct = 70.0;
     private const long PollCacheTtlMs = 5_000;
@@ -139,7 +140,7 @@ public sealed class DdcCiMonitorProvider : IHardwareSensorProvider
                     {
                         string friendlyName = ResolveFriendlyName(phys.Description, wmiMonitors, i);
                         string monId = $"monitor:{SanitizeId(friendlyName)}:{i}";
-                        bool isActive = ResolveDisplayActive(wmiActive, i);
+                        bool isActive = ResolveDisplayActive(wmiActive, i) && phys.PowerOn;
                         double? brightness = phys.BrightnessPct;
                         if (!brightness.HasValue && wmiBrightness.Count > 0)
                         {
@@ -215,6 +216,11 @@ public sealed class DdcCiMonitorProvider : IHardwareSensorProvider
         long ticks)
     {
         double effectiveBrightness = brightnessPct ?? DefaultFallbackBrightnessPct;
+        var matchedSpec = MonitorProfileCatalog.Match(displayName);
+        double minW = matchedSpec?.MinWatts ?? DefaultMinWatts;
+        double maxW = matchedSpec?.MaxWatts ?? DefaultMaxWatts;
+        double standbyW = matchedSpec?.StandbyWatts ?? DefaultStandbyWatts;
+        bool profileMatched = matchedSpec is not null;
 
         var extra = new Dictionary<string, double>(StringComparer.Ordinal)
         {
@@ -223,9 +229,10 @@ public sealed class DdcCiMonitorProvider : IHardwareSensorProvider
             ["ddc_ci_supported"] = ddcSupported ? 1.0 : 0.0,
             ["screen_on"] = isDisplayActive ? 1.0 : 0.0,
             ["display_active"] = isDisplayActive ? 1.0 : 0.0,
-            ["p_min_watts"] = DefaultMinWatts,
-            ["p_max_watts"] = DefaultMaxWatts,
-            ["p_standby_watts"] = DefaultStandbyWatts
+            ["profile_matched"] = profileMatched ? 1.0 : 0.0,
+            ["p_min_watts"] = minW,
+            ["p_max_watts"] = maxW,
+            ["p_standby_watts"] = standbyW
         };
 
         string methodDesc = ddcSupported && brightnessPct.HasValue
@@ -233,6 +240,10 @@ public sealed class DdcCiMonitorProvider : IHardwareSensorProvider
             : brightnessPct.HasValue
                 ? $"WMI panel brightness={effectiveBrightness:F0}%"
                 : $"Brightness unavailable (assumed {effectiveBrightness:F0}%)";
+
+        string rangeDesc = profileMatched
+            ? $"matched profile '{matchedSpec!.DisplayName}' {minW:F1}-{maxW:F1} W, standby {standbyW:F1} W"
+            : $"generic LCD range {minW:F0}-{maxW:F0} W, standby {standbyW:F1} W";
 
         return new TelemetrySample
         {
@@ -248,11 +259,11 @@ public sealed class DdcCiMonitorProvider : IHardwareSensorProvider
             MeasurementScope = MeasurementScope.MonitorAc,
             MeasurementType = MeasurementType.Estimated,
             Confidence = ConfidenceInfo.Medium(
-                brightnessPct.HasValue ? 20.0 : 30.0,
-                $"Monitor power model ({methodDesc}; default 24-27\" LCD range {DefaultMinWatts:F0}-{DefaultMaxWatts:F0} W, standby {DefaultStandbyWatts:F1} W)"),
+                profileMatched && brightnessPct.HasValue ? 15.0 : (brightnessPct.HasValue ? 20.0 : 30.0),
+                $"Monitor power model ({methodDesc}; {rangeDesc})"),
             SampleAge = TimeSpan.Zero,
             Status = isDisplayActive ? SensorStatus.Ok : SensorStatus.Sleeping,
-            DiagnosticDetail = $"{methodDesc}, Active={isDisplayActive}",
+            DiagnosticDetail = $"{methodDesc}, Active={isDisplayActive}, ProfileMatched={profileMatched}",
             ExtraMetrics = extra
         };
     }
@@ -279,6 +290,7 @@ public sealed class DdcCiMonitorProvider : IHardwareSensorProvider
                 {
                     bool brightnessSupported = false;
                     double? brightnessPct = null;
+                    bool powerOn = true;
 
                     try
                     {
@@ -293,6 +305,13 @@ public sealed class DdcCiMonitorProvider : IHardwareSensorProvider
                         {
                             brightnessPct = Math.Clamp((curB - minB) * 100.0 / (maxB - minB), 0.0, 100.0);
                         }
+
+                        if (caps != 0 &&
+                            GetVCPFeatureAndVCPFeatureReply(pm.hPhysicalMonitor, VcpPowerMode, IntPtr.Zero, out uint powerMode, out _) &&
+                            powerMode > 1)
+                        {
+                            powerOn = false;
+                        }
                     }
                     catch
                     {
@@ -302,7 +321,8 @@ public sealed class DdcCiMonitorProvider : IHardwareSensorProvider
                     list.Add(new DdcPhysicalMonitorReading(
                         pm.szPhysicalMonitorDescription?.Trim() ?? "Generic Monitor",
                         brightnessSupported,
-                        brightnessPct));
+                        brightnessPct,
+                        powerOn));
                 }
             }
             finally
@@ -472,7 +492,7 @@ public sealed class DdcCiMonitorProvider : IHardwareSensorProvider
         new string(s.ToLowerInvariant().Select(c => char.IsLetterOrDigit(c) ? c : '_').ToArray()).Trim('_');
 
     private sealed record WmiMonitorInfo(string InstanceName, string DisplayName);
-    private sealed record DdcPhysicalMonitorReading(string Description, bool DdcSupported, double? BrightnessPct);
+    private sealed record DdcPhysicalMonitorReading(string Description, bool DdcSupported, double? BrightnessPct, bool PowerOn);
 
     private delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdcMonitor, ref Rect lprcMonitor, IntPtr dwData);
 
@@ -496,6 +516,9 @@ public sealed class DdcCiMonitorProvider : IHardwareSensorProvider
 
     [DllImport("dxva2.dll", SetLastError = true)]
     private static extern bool GetMonitorBrightness(IntPtr hMonitor, out uint pdwMinimumBrightness, out uint pdwCurrentBrightness, out uint pdwMaximumBrightness);
+
+    [DllImport("dxva2.dll", SetLastError = true)]
+    private static extern bool GetVCPFeatureAndVCPFeatureReply(IntPtr hMonitor, byte bVCPCode, IntPtr pvct, out uint pdwCurrentValue, out uint pdwMaximumValue);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct Rect

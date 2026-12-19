@@ -23,7 +23,10 @@ public sealed class EnergyForecasterAndSimulator
         BillingCalculationMode mode = BillingCalculationMode.EvnProgressive,
         decimal fixedRateVnd = 3000m,
         bool includeVat = true,
-        IReadOnlyList<DailyEnergySlice>? recentDailySlices = null)
+        IReadOnlyList<DailyEnergySlice>? recentDailySlices = null,
+        DateOnly? firstTelemetryDateInCycle = null,
+        double validTelemetryHours = 0.0,
+        int validTelemetryDays = 0)
     {
         var daysInCycle = Math.Max(1, cycleEndDate.DayNumber - cycleStartDate.DayNumber + 1);
         var clampedAsOf = asOfDate < cycleStartDate
@@ -32,16 +35,37 @@ public sealed class EnergyForecasterAndSimulator
         var daysElapsed = Math.Max(1, clampedAsOf.DayNumber - cycleStartDate.DayNumber + 1);
 
         var safeEnergy = Math.Max(0m, energySoFarKwh);
-        var overallDailyRate = safeEnergy / daysElapsed;
 
-        // Blend recent 7-day trend with cycle-to-date average when daily slices exist
+        // Exclude pre-install days before FirstTelemetryDateInCycle so they are never treated as 0 kWh.
+        DateOnly effectiveStart = cycleStartDate;
+        if (firstTelemetryDateInCycle.HasValue)
+        {
+            var f = firstTelemetryDateInCycle.Value;
+            effectiveStart = f < cycleStartDate ? cycleStartDate : (f > clampedAsOf ? clampedAsOf : f);
+        }
+        else if (recentDailySlices is { Count: > 0 })
+        {
+            var firstActiveSlice = recentDailySlices
+                .Where(s => s.Date >= cycleStartDate && s.Date <= clampedAsOf && s.PcEnergyKwh > 0m)
+                .OrderBy(s => s.Date)
+                .FirstOrDefault();
+            if (firstActiveSlice is not null)
+            {
+                effectiveStart = firstActiveSlice.Date;
+            }
+        }
+
+        var observedSpanDays = Math.Max(1, clampedAsOf.DayNumber - effectiveStart.DayNumber + 1);
+        var overallDailyRate = safeEnergy / observedSpanDays;
+
+        // Blend recent 7-day trend with observed-span average when active daily slices exist
         var dailyRate = overallDailyRate;
-        var trendSummary = "Linear cycle-to-date run-rate projection";
+        var trendSummary = "Linear active-day run-rate projection";
 
-        if (recentDailySlices is not null && recentDailySlices.Count >= 3)
+        if (recentDailySlices is not null)
         {
             var recent = recentDailySlices
-                .Where(s => s.Date >= cycleStartDate && s.Date <= clampedAsOf)
+                .Where(s => s.Date >= effectiveStart && s.Date <= clampedAsOf)
                 .OrderByDescending(s => s.Date)
                 .Take(7)
                 .ToList();
@@ -53,17 +77,42 @@ public sealed class EnergyForecasterAndSimulator
 
                 if (recentAvg > overallDailyRate * 1.10m)
                 {
-                    trendSummary = $"Trending upward (+{((recentAvg / Math.Max(0.0001m, overallDailyRate)) - 1m) * 100m:F0}% vs cycle average)";
+                    trendSummary = $"Trending upward (+{((recentAvg / Math.Max(0.0001m, overallDailyRate)) - 1m) * 100m:F0}% vs active average)";
                 }
                 else if (recentAvg < overallDailyRate * 0.90m)
                 {
-                    trendSummary = $"Trending downward (-{(1m - (recentAvg / Math.Max(0.0001m, overallDailyRate))) * 100m:F0}% vs cycle average)";
+                    trendSummary = $"Trending downward (-{(1m - (recentAvg / Math.Max(0.0001m, overallDailyRate))) * 100m:F0}% vs active average)";
                 }
                 else
                 {
                     trendSummary = "Steady daily consumption trend";
                 }
             }
+        }
+
+        int effectiveValidDays = validTelemetryDays;
+        if (effectiveValidDays <= 0 && recentDailySlices is not null)
+        {
+            effectiveValidDays = recentDailySlices
+                .Where(s => s.Date >= effectiveStart && s.Date <= clampedAsOf && s.PcEnergyKwh > 0m)
+                .Select(s => s.Date)
+                .Distinct()
+                .Count();
+        }
+        else if (effectiveValidDays <= 0 && safeEnergy > 0m)
+        {
+            effectiveValidDays = firstTelemetryDateInCycle.HasValue ? observedSpanDays : 1;
+        }
+
+        double safeValidHours = Math.Max(0.0, double.IsFinite(validTelemetryHours) ? validTelemetryHours : 0.0);
+        bool hasCoverageInputs = validTelemetryHours > 0.0 || validTelemetryDays > 0 || firstTelemetryDateInCycle.HasValue || recentDailySlices is not null;
+        bool hasSufficientData = hasCoverageInputs
+            ? (safeValidHours >= 24.0 || effectiveValidDays >= 2)
+            : (safeEnergy > 0m && daysElapsed >= 2);
+
+        if (!hasSufficientData)
+        {
+            trendSummary = "Đang thu thập dữ liệu.";
         }
 
         var remainingDays = Math.Max(0, daysInCycle - daysElapsed);
@@ -91,7 +140,13 @@ public sealed class EnergyForecasterAndSimulator
             projectedYearCost,
             daysElapsed,
             daysInCycle,
-            trendSummary);
+            trendSummary)
+        {
+            ValidTelemetryHours = Math.Round(safeValidHours, 2),
+            ValidTelemetryDays = effectiveValidDays,
+            HasSufficientData = hasSufficientData,
+            EffectiveStartDate = effectiveStart
+        };
     }
 
     public SimulationResult SimulateScenario(

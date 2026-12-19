@@ -6,9 +6,9 @@ public sealed record PsuCurvePoint(double LoadFraction, double Efficiency);
 
 public sealed record PsuConfig
 {
-    public string ModelName { get; init; } = "Generic 550W 80 PLUS Bronze (Uncalibrated Default)";
-    public double RatedWatts { get; init; } = 550.0;
-    public PsuEfficiencyTier EfficiencyTier { get; init; } = PsuEfficiencyTier.Bronze80Plus;
+    public string ModelName { get; init; } = "Generic 450W (Chưa hiệu chỉnh — giả định ~72%)";
+    public double RatedWatts { get; init; } = 450.0;
+    public PsuEfficiencyTier EfficiencyTier { get; init; } = PsuEfficiencyTier.Uncertified;
     public bool IsUserConfigured { get; init; } = false;
     public IReadOnlyList<PsuCurvePoint>? CustomCurvePoints { get; init; }
 }
@@ -18,7 +18,7 @@ public sealed record MonitorConfig
     public required string MonitorId { get; init; }
     public required string Name { get; init; }
     public double MinWatts { get; init; } = 12.0;
-    public double MaxWatts { get; init; } = 38.0;
+    public double MaxWatts { get; init; } = 32.0;
     public double StandbyWatts { get; init; } = 0.5;
     public bool UseDdcCi { get; init; } = true;
     public bool IsUserCalibrated { get; init; } = false;
@@ -82,6 +82,7 @@ public sealed record CalibrationProfile
     public int SampleCount { get; init; }
     public double MedianErrorPercent { get; init; }
     public string Notes { get; init; } = string.Empty;
+    public bool IsCalibrated => SampleCount > 0;
 }
 
 public sealed record AlertPolicy
@@ -118,4 +119,7 @@ public sealed record AppSettings
     public PowerModelConfig PowerModel { get; init; } = new();
     public SmartMeterConfig SmartMeter { get; init; } = new();
     public AlertPolicy Alerts { get; init; } = new();
+    public bool IsAdvancedMode { get; init; } = false;
+    public bool FirstRunCompleted { get; init; } = false;
+    public bool CloseUiFreesMemory { get; init; } = true;
 }

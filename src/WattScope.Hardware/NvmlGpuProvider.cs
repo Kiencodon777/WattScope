@@ -23,8 +23,16 @@ public sealed class NvmlGpuProvider : IHardwareSensorProvider, IDisposable
     private const int NvmlClockGraphics = 0;
     private const int NvmlClockMem = 2;
     private const int NvmlTempGpu = 0;
+    private const int NvmlTotalPowerSamples = 0;
+    private const int NvmlValueTypeDouble = 0;
+    private const int NvmlValueTypeUnsignedInt = 1;
+    private const int NvmlValueTypeUnsignedLong = 2;
+    private const int NvmlValueTypeUnsignedLongLong = 3;
+    private const int NvmlValueTypeSignedLongLong = 4;
+    private const ulong PowerSampleFreshnessWindowUs = 5_000_000UL;
 
     private readonly object _sync = new();
+    private readonly Dictionary<IntPtr, ulong> _lastPowerSampleTimestampUs = new();
     private IntPtr _nvmlHandle;
     private bool _nvmlInitialized;
     private bool _dllAvailable;
@@ -47,6 +55,7 @@ public sealed class NvmlGpuProvider : IHardwareSensorProvider, IDisposable
     private NvmlDeviceGetTemperatureDelegate? _nvmlDeviceGetTemperature;
     private NvmlDeviceGetFanSpeedDelegate? _nvmlDeviceGetFanSpeed;
     private NvmlDeviceGetPciInfoV3Delegate? _nvmlDeviceGetPciInfoV3;
+    private NvmlDeviceGetSamplesDelegate? _nvmlDeviceGetSamples;
 
     public string Name => "NvmlGpuProvider";
     public int Priority => 95;
@@ -300,10 +309,12 @@ public sealed class NvmlGpuProvider : IHardwareSensorProvider, IDisposable
 
         // Gather clocks, utilization, temperature, fan, enforced power limit
         double? utilGpuPct = engineUtilPercent;
+        double? utilMemPct = null;
         if (_nvmlDeviceGetUtilizationRates is not null &&
             _nvmlDeviceGetUtilizationRates(devHandle, out NvmlUtilization util) == NvmlSuccess)
         {
             utilGpuPct = util.Gpu;
+            utilMemPct = util.Memory;
             metrics["gpu_utilization_pct"] = util.Gpu;
             metrics["memory_utilization_pct"] = util.Memory;
         }
@@ -414,37 +425,71 @@ public sealed class NvmlGpuProvider : IHardwareSensorProvider, IDisposable
         // NVML_ERROR_NOT_SUPPORTED (e.g., GTX 1050 Ti bus-powered cards lacking onboard shunt)
         metrics["nvml_power_supported"] = 0.0;
 
-        if (powerRc == NvmlErrorNotSupported && enforcedLimitWatts.HasValue && utilGpuPct.HasValue)
+        if (powerRc == NvmlErrorNotSupported)
         {
-            double pLimit = enforcedLimitWatts.Value;
-            double pIdle = Math.Clamp(pLimit * 0.10, 4.0, 20.0);
-            double uGpu = Math.Clamp(utilGpuPct.Value / 100.0, 0.0, 1.0);
-            double pEst = pIdle + (pLimit - pIdle) * (0.65 * uGpu + 0.35 * clockRatio);
+            double pLimitBound = enforcedLimitWatts ?? 75.0;
+            double pIdleBound = ComputeIdleBaselineWatts(pLimitBound);
 
-            metrics["idle_baseline_watts"] = pIdle;
-            metrics["estimated_board_watts"] = pEst;
-
-            return new TelemetrySample
+            // Step 1: Probe nvmlDeviceGetSamples(NVML_TOTAL_POWER_SAMPLES = 0) and validate <= 5s freshness + [P_idle, P_limit]
+            if (TryQueryTotalPowerSamples(devHandle, now, pIdleBound, pLimitBound, out double sampledWatts))
             {
-                DeviceId = deviceId,
-                ComponentId = deviceId,
-                SensorId = $"{deviceId}:nvml:board_power",
-                SensorName = $"{adapter.Name} (GPU Board Estimated)",
-                Provider = Name,
-                Category = ComponentCategory.GpuBoard,
-                TimestampUtc = now,
-                MonotonicTicks = ticks,
-                PowerWatts = Math.Round(pEst, 2),
-                MeasurementScope = MeasurementScope.GpuBoard,
-                MeasurementType = MeasurementType.Estimated,
-                Confidence = ConfidenceInfo.Medium(
-                    20.0,
-                    $"NVML power shunt unsupported (NVML_ERROR_NOT_SUPPORTED); bounded model P_idle ({pIdle:F1} W) + utilization/clock scaling capped by EnforcedPowerLimit ({pLimit:F1} W), never raw TDP"),
-                SampleAge = TimeSpan.Zero,
-                Status = SensorStatus.Ok,
-                DiagnosticDetail = $"NVML_ERROR_NOT_SUPPORTED on power shunt; using bounded utilization/clock/power-limit model (P_est={pEst:F2} W, limit={pLimit:F1} W)",
-                ExtraMetrics = metrics
-            };
+                metrics["nvml_power_samples_supported"] = 1.0;
+                metrics["idle_baseline_watts"] = pIdleBound;
+                return new TelemetrySample
+                {
+                    DeviceId = deviceId,
+                    ComponentId = deviceId,
+                    SensorId = $"{deviceId}:nvml:board_power",
+                    SensorName = $"{adapter.Name} (GPU Board)",
+                    Provider = Name,
+                    Category = ComponentCategory.GpuBoard,
+                    TimestampUtc = now,
+                    MonotonicTicks = ticks,
+                    PowerWatts = Math.Round(sampledWatts, 2),
+                    MeasurementScope = MeasurementScope.GpuBoard,
+                    MeasurementType = MeasurementType.HardwareReported,
+                    Confidence = ConfidenceInfo.High(5.0, "NVIDIA NVML nvmlDeviceGetSamples total power telemetry"),
+                    SampleAge = TimeSpan.Zero,
+                    Status = SensorStatus.Ok,
+                    DiagnosticDetail = $"nvmlDeviceGetSamples(NVML_TOTAL_POWER_SAMPLES) returned fresh hardware sample ({sampledWatts:F2} W)",
+                    ExtraMetrics = metrics
+                };
+            }
+
+            metrics["nvml_power_samples_supported"] = 0.0;
+
+            // Step 2: Refined voltage-frequency u_eff bounded Estimated model (never TDP as instant power)
+            if (enforcedLimitWatts.HasValue && utilGpuPct.HasValue)
+            {
+                double pLimit = enforcedLimitWatts.Value;
+                double pEst = EstimateBoundedGpuWatts(pLimit, utilGpuPct.Value, utilMemPct, clockRatio, out double pIdle, out double uEff);
+
+                metrics["idle_baseline_watts"] = pIdle;
+                metrics["effective_utilization"] = Math.Round(uEff, 4);
+                metrics["estimated_board_watts"] = Math.Round(pEst, 2);
+
+                return new TelemetrySample
+                {
+                    DeviceId = deviceId,
+                    ComponentId = deviceId,
+                    SensorId = $"{deviceId}:nvml:board_power",
+                    SensorName = $"{adapter.Name} (GPU Board Estimated)",
+                    Provider = Name,
+                    Category = ComponentCategory.GpuBoard,
+                    TimestampUtc = now,
+                    MonotonicTicks = ticks,
+                    PowerWatts = Math.Round(pEst, 2),
+                    MeasurementScope = MeasurementScope.GpuBoard,
+                    MeasurementType = MeasurementType.Estimated,
+                    Confidence = ConfidenceInfo.Medium(
+                        20.0,
+                        $"NVML power shunt & samples unsupported; refined voltage-frequency u_eff={uEff:F2} bounded model [P_idle={pIdle:F1}W .. EnforcedLimit={pLimit:F1}W], never raw TDP"),
+                    SampleAge = TimeSpan.Zero,
+                    Status = SensorStatus.Ok,
+                    DiagnosticDetail = $"NVML_ERROR_NOT_SUPPORTED on shunt & samples; refined u_eff model (P_est={pEst:F2} W, u_eff={uEff:F3}, limit={pLimit:F1} W)",
+                    ExtraMetrics = metrics
+                };
+            }
         }
 
         return new TelemetrySample
@@ -540,6 +585,174 @@ public sealed class NvmlGpuProvider : IHardwareSensorProvider, IDisposable
         _nvmlDeviceGetTemperature = GetOptionalDelegate<NvmlDeviceGetTemperatureDelegate>(handle, "nvmlDeviceGetTemperature");
         _nvmlDeviceGetFanSpeed = GetOptionalDelegate<NvmlDeviceGetFanSpeedDelegate>(handle, "nvmlDeviceGetFanSpeed");
         _nvmlDeviceGetPciInfoV3 = GetOptionalDelegate<NvmlDeviceGetPciInfoV3Delegate>(handle, "nvmlDeviceGetPciInfo_v3");
+        _nvmlDeviceGetSamples = GetOptionalDelegate<NvmlDeviceGetSamplesDelegate>(handle, "nvmlDeviceGetSamples");
+    }
+
+    public static double ComputeIdleBaselineWatts(double pLimit) =>
+        pLimit <= 80.0 ? 6.5 : Math.Clamp(pLimit * 0.09, 4.0, 20.0);
+
+    public static double EstimateBoundedGpuWatts(
+        double pLimit,
+        double utilGpuPct,
+        double? utilMemPct,
+        double clockRatio,
+        out double pIdle,
+        out double uEff)
+    {
+        pIdle = ComputeIdleBaselineWatts(pLimit);
+        double uGpu = Math.Clamp(utilGpuPct / 100.0, 0.0, 1.0);
+        double uMem = utilMemPct.HasValue ? Math.Clamp(utilMemPct.Value / 100.0, 0.0, 1.0) : 0.0;
+        double rClk = Math.Clamp(clockRatio, 0.0, 1.0);
+
+        uEff = Math.Clamp(
+            0.70 * uGpu + 0.15 * uMem + 0.15 * Math.Pow(rClk, 2.0) * Math.Max(0.25, uGpu + 0.20),
+            0.0,
+            1.0);
+
+        double pEst = pIdle + (pLimit - pIdle) * Math.Pow(uEff, 0.92);
+        return Math.Clamp(pEst, pIdle, pLimit);
+    }
+
+    public static bool TrySelectFreshValidPowerSample(
+        IReadOnlyList<(ulong TimestampUs, double Watts)> samples,
+        ulong nowUnixUs,
+        double pIdle,
+        double pLimit,
+        out double selectedWatts,
+        out ulong newestTimestampUs)
+    {
+        selectedWatts = 0.0;
+        newestTimestampUs = 0;
+
+        if (samples.Count == 0)
+        {
+            return false;
+        }
+
+        ulong bestTs = 0;
+        double bestWatts = 0.0;
+        bool found = false;
+
+        foreach (var (tsUs, watts) in samples)
+        {
+            if (tsUs == 0 || !double.IsFinite(watts) || watts <= 0.0)
+            {
+                continue;
+            }
+
+            if (watts < pIdle || watts > pLimit)
+            {
+                continue;
+            }
+
+            // Freshness check: NVML sample timestamp is in microseconds since Unix epoch.
+            // Reject stale (> 5s old) or far-future timestamps (> 5s ahead).
+            if (nowUnixUs > tsUs && (nowUnixUs - tsUs) > PowerSampleFreshnessWindowUs)
+            {
+                continue;
+            }
+            if (tsUs > nowUnixUs && (tsUs - nowUnixUs) > PowerSampleFreshnessWindowUs)
+            {
+                continue;
+            }
+
+            if (!found || tsUs >= bestTs)
+            {
+                bestTs = tsUs;
+                bestWatts = watts;
+                found = true;
+            }
+        }
+
+        if (!found)
+        {
+            return false;
+        }
+
+        selectedWatts = bestWatts;
+        newestTimestampUs = bestTs;
+        return true;
+    }
+
+    private bool TryQueryTotalPowerSamples(
+        IntPtr devHandle,
+        DateTimeOffset now,
+        double pIdle,
+        double pLimit,
+        out double watts)
+    {
+        watts = 0.0;
+        if (_nvmlDeviceGetSamples is null)
+        {
+            return false;
+        }
+
+        ulong lastSeenUs = _lastPowerSampleTimestampUs.TryGetValue(devHandle, out var prev) ? prev : 0UL;
+        uint sampleCount = 0;
+        int rcCount = _nvmlDeviceGetSamples(devHandle, NvmlTotalPowerSamples, lastSeenUs, out _, ref sampleCount, IntPtr.Zero);
+        if (rcCount != NvmlSuccess || sampleCount == 0)
+        {
+            return false;
+        }
+
+        int allocCount = (int)Math.Min(sampleCount, 256U);
+        int structSize = Marshal.SizeOf<NvmlSample>();
+        IntPtr buffer = Marshal.AllocHGlobal(allocCount * structSize);
+        try
+        {
+            uint requested = (uint)allocCount;
+            int rcData = _nvmlDeviceGetSamples(devHandle, NvmlTotalPowerSamples, lastSeenUs, out int valType, ref requested, buffer);
+            if (rcData != NvmlSuccess || requested == 0)
+            {
+                return false;
+            }
+
+            int actualCount = (int)Math.Min(requested, (uint)allocCount);
+            var parsed = new List<(ulong TimestampUs, double Watts)>(actualCount);
+            for (int i = 0; i < actualCount; i++)
+            {
+                var sample = Marshal.PtrToStructure<NvmlSample>(IntPtr.Add(buffer, i * structSize));
+                if (TryExtractPowerWattsFromSample(sample, valType, out double sampleWatts))
+                {
+                    parsed.Add((sample.TimeStamp, sampleWatts));
+                }
+            }
+
+            ulong nowUnixUs = (ulong)Math.Max(0L, now.ToUnixTimeMilliseconds()) * 1000UL;
+            if (TrySelectFreshValidPowerSample(parsed, nowUnixUs, pIdle, pLimit, out watts, out ulong newestTs))
+            {
+                _lastPowerSampleTimestampUs[devHandle] = newestTs;
+                return true;
+            }
+
+            return false;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
+    }
+
+    private static bool TryExtractPowerWattsFromSample(NvmlSample sample, int valType, out double watts)
+    {
+        watts = 0.0;
+        double mw = valType switch
+        {
+            NvmlValueTypeDouble => sample.DoubleValue,
+            NvmlValueTypeUnsignedInt => sample.UIntValue,
+            NvmlValueTypeUnsignedLong => sample.ULongValue,
+            NvmlValueTypeUnsignedLongLong => sample.ULongLongValue,
+            NvmlValueTypeSignedLongLong => sample.LongLongValue,
+            _ => double.NaN
+        };
+
+        if (!double.IsFinite(mw) || mw <= 0.0)
+        {
+            return false;
+        }
+
+        watts = mw / 1000.0;
+        return double.IsFinite(watts) && watts > 0.0;
     }
 
     private static T? GetOptionalDelegate<T>(IntPtr module, string exportName) where T : Delegate
@@ -632,6 +845,7 @@ public sealed class NvmlGpuProvider : IHardwareSensorProvider, IDisposable
             }
         }
         _nvmlInitialized = false;
+        _lastPowerSampleTimestampUs.Clear();
     }
 
     private TelemetrySample BuildDisconnectedSample(GpuAdapterInfo adapter, DateTimeOffset now, long ticks, string detail)
@@ -766,6 +980,32 @@ public sealed class NvmlGpuProvider : IHardwareSensorProvider, IDisposable
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int NvmlDeviceGetFanSpeedDelegate(IntPtr device, out uint speedPercent);
 
+    [StructLayout(LayoutKind.Explicit, Size = 16)]
+    private struct NvmlSample
+    {
+        [FieldOffset(0)]
+        public ulong TimeStamp;
+        [FieldOffset(8)]
+        public double DoubleValue;
+        [FieldOffset(8)]
+        public uint UIntValue;
+        [FieldOffset(8)]
+        public uint ULongValue;
+        [FieldOffset(8)]
+        public ulong ULongLongValue;
+        [FieldOffset(8)]
+        public long LongLongValue;
+    }
+
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int NvmlDeviceGetPciInfoV3Delegate(IntPtr device, out NvmlPciInfo pci);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvmlDeviceGetSamplesDelegate(
+        IntPtr device,
+        int type,
+        ulong lastSeenTimeStamp,
+        out int sampleValType,
+        ref uint sampleCount,
+        IntPtr samples);
 }

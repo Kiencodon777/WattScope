@@ -1,0 +1,117 @@
+<Window x:Class="WattScope.UI.Windows.FirstRunWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:conv="clr-namespace:WattScope.UI.Converters"
+        Title="{DynamicResource FirstRun.Title}"
+        Width="580"
+        Height="470"
+        ResizeMode="NoResize"
+        WindowStartupLocation="CenterScreen"
+        Background="{DynamicResource WindowAmbientBrush}">
+    <Window.Resources>
+        <conv:BoolToVisibilityConverter x:Key="BoolVis" />
+    </Window.Resources>
+
+    <Border Style="{StaticResource GlassCardStyle}" Margin="16">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <!-- Header -->
+            <StackPanel Margin="0,0,0,14">
+                <TextBlock Text="{DynamicResource FirstRun.Title}" Style="{StaticResource PageHeaderStyle}" />
+                <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                    <Border Background="{DynamicResource AccentSoftBrush}" CornerRadius="6" Padding="8,3" Margin="0,0,8,0">
+                        <TextBlock Text="{Binding StepBadgeText}" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource AccentEmeraldBrush}" />
+                    </Border>
+                    <TextBlock Text="{DynamicResource FirstRun.Subtitle}"
+                               Style="{StaticResource MutedBodyStyle}" VerticalAlignment="Center" />
+                </StackPanel>
+            </StackPanel>
+
+            <!-- Step Content -->
+            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                <StackPanel>
+                    <!-- Step 1 -->
+                    <StackPanel Visibility="{Binding IsStep1, Converter={StaticResource BoolVis}}">
+                        <TextBlock Text="{DynamicResource FirstRun.Step1Title}" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,12" />
+
+                        <TextBlock Text="{DynamicResource FirstRun.LanguageLabel}" Style="{StaticResource KpiLabelStyle}" Margin="0,0,0,4" />
+                        <ComboBox ItemsSource="{Binding LanguageOptions}" DisplayMemberPath="Label" SelectedValuePath="Value"
+                                  SelectedValue="{Binding SelectedLanguage, Mode=TwoWay}" Margin="0,0,0,12" />
+
+                        <TextBlock Text="{DynamicResource FirstRun.ThemeLabel}" Style="{StaticResource KpiLabelStyle}" Margin="0,0,0,4" />
+                        <ComboBox ItemsSource="{Binding ThemeOptions}" DisplayMemberPath="Label" SelectedValuePath="Value"
+                                  SelectedValue="{Binding SelectedTheme, Mode=TwoWay}" Margin="0,0,0,12" />
+
+                        <CheckBox Content="{DynamicResource FirstRun.AdvancedLabel}"
+                                  IsChecked="{Binding IsAdvancedMode}" />
+                    </StackPanel>
+
+                    <!-- Step 2 -->
+                    <StackPanel Visibility="{Binding IsStep2, Converter={StaticResource BoolVis}}">
+                        <TextBlock Text="{DynamicResource FirstRun.Step2Title}" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,12" />
+
+                        <Border Style="{StaticResource GlassSubCardStyle}" Margin="0,0,0,12">
+                            <StackPanel>
+                                <TextBlock Text="{DynamicResource FirstRun.HardwareDetectedLabel}" Style="{StaticResource KpiLabelStyle}" />
+                                <TextBlock Text="{Binding DetectedHardwareSummary}" FontWeight="SemiBold" Margin="0,4,0,2" TextWrapping="Wrap" />
+                                <TextBlock Text="{Binding DetectedMonitorSummary}" Style="{StaticResource MutedBodyStyle}" />
+                            </StackPanel>
+                        </Border>
+
+                        <TextBlock Text="{DynamicResource FirstRun.PsuSelectLabel}" Style="{StaticResource KpiLabelStyle}" Margin="0,0,0,4" />
+                        <ComboBox ItemsSource="{Binding PsuPresetOptions}" DisplayMemberPath="Label" SelectedValuePath="Value"
+                                  SelectedValue="{Binding SelectedPsuPreset, Mode=TwoWay}" />
+                    </StackPanel>
+
+                    <!-- Step 3 -->
+                    <StackPanel Visibility="{Binding IsStep3, Converter={StaticResource BoolVis}}">
+                        <TextBlock Text="{DynamicResource FirstRun.Step3Title}" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,12" />
+
+                        <TextBlock Text="{DynamicResource FirstRun.BillingModeLabel}" Style="{StaticResource KpiLabelStyle}" Margin="0,0,0,4" />
+                        <ComboBox ItemsSource="{Binding BillingModeOptions}" DisplayMemberPath="Label" SelectedValuePath="Value"
+                                  SelectedValue="{Binding SelectedBillingMode, Mode=TwoWay}" Margin="0,0,0,10" />
+
+                        <StackPanel Visibility="{Binding IsFixedRate, Converter={StaticResource BoolVis}}" Margin="0,0,0,10">
+                            <TextBlock Text="{DynamicResource FirstRun.FixedRateLabel}" Style="{StaticResource KpiLabelStyle}" Margin="0,0,0,4" />
+                            <TextBox Text="{Binding FixedRateVnd, UpdateSourceTrigger=PropertyChanged}" />
+                        </StackPanel>
+
+                        <StackPanel Visibility="{Binding IsHouseholdMode, Converter={StaticResource BoolVis}}" Margin="0,0,0,10">
+                            <TextBlock Text="{DynamicResource FirstRun.HouseholdKwhLabel}" Style="{StaticResource KpiLabelStyle}" Margin="0,0,0,4" />
+                            <TextBox Text="{Binding BaseHouseholdKwh, UpdateSourceTrigger=PropertyChanged}" />
+                        </StackPanel>
+
+                        <CheckBox Content="{DynamicResource FirstRun.AutoStartLabel}"
+                                  IsChecked="{Binding AutoStartWithWindows}" Margin="0,4,0,8" />
+                        <CheckBox Content="{DynamicResource FirstRun.ContinueBgLabel}"
+                                  IsChecked="{Binding ContinueInBackgroundOnClose}" />
+                    </StackPanel>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- Footer Navigation -->
+            <DockPanel Grid.Row="2" Margin="0,14,0,0">
+                <Button Content="{DynamicResource FirstRun.Skip}" Style="{StaticResource GlassButtonStyle}"
+                        Command="{Binding SkipCommand}" />
+
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right">
+                    <Button Content="{DynamicResource FirstRun.Back}" Style="{StaticResource GlassButtonStyle}"
+                            Command="{Binding PrevStepCommand}" Margin="0,0,8,0"
+                            Visibility="{Binding IsStep1, Converter={StaticResource BoolVis}, ConverterParameter=Invert}" />
+                    <Button Content="{DynamicResource FirstRun.Next}" Style="{StaticResource AccentButtonStyle}"
+                            Command="{Binding NextStepCommand}"
+                            Visibility="{Binding IsStep3, Converter={StaticResource BoolVis}, ConverterParameter=Invert}" />
+                    <Button Content="{DynamicResource FirstRun.Finish}" Style="{StaticResource AccentButtonStyle}"
+                            Command="{Binding FinishCommand}"
+                            Visibility="{Binding IsStep3, Converter={StaticResource BoolVis}}" />
+                </StackPanel>
+            </DockPanel>
+        </Grid>
+    </Border>
+</Window>

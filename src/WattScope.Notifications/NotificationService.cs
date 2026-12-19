@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using WattScope.Core.Enums;
+using WattScope.Core.Formatting;
 using WattScope.Core.Interfaces;
 using WattScope.Core.Models;
 
@@ -15,11 +16,16 @@ public sealed class NotificationService : INotificationService
     private readonly Func<DateTimeOffset> _clock;
     private readonly int _maxHistory;
 
+    private string _language;
     private DateTimeOffset? _spikeStartedUtc;
 
     public event EventHandler<AlertNotification>? AlertRaised;
 
-    public NotificationService(IEnumerable<IAlertSink>? sinks = null, Func<DateTimeOffset>? clock = null, int maxHistory = 200)
+    public NotificationService(
+        IEnumerable<IAlertSink>? sinks = null,
+        Func<DateTimeOffset>? clock = null,
+        int maxHistory = 200,
+        string language = "vi-VN")
     {
         if (sinks is not null)
         {
@@ -27,6 +33,15 @@ public sealed class NotificationService : INotificationService
         }
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
         _maxHistory = Math.Max(10, maxHistory);
+        _language = string.IsNullOrWhiteSpace(language) ? "vi-VN" : language;
+    }
+
+    public void SetLanguage(string language)
+    {
+        if (!string.IsNullOrWhiteSpace(language))
+        {
+            Volatile.Write(ref _language, language);
+        }
     }
 
     public void RegisterSink(IAlertSink sink)
@@ -52,6 +67,8 @@ public sealed class NotificationService : INotificationService
     {
         cancellationToken.ThrowIfCancellationRequested();
         var nowUtc = breakdown.TimestampUtc != default ? breakdown.TimestampUtc : _clock();
+        var lang = Volatile.Read(ref _language);
+        var vi = WattScopeFormatter.IsVietnamese(lang);
         var fired = new List<AlertNotification>();
 
         // 1. Budget Thresholds (80% / 100%)
@@ -67,24 +84,32 @@ public sealed class NotificationService : INotificationService
 
             if (maxRatio >= 1.0)
             {
+                var kwhStr = WattScopeFormatter.FormatKwh((double)currentCycleBilling.TotalPcEnergyKwh, lang);
+                var costStr = WattScopeFormatter.FormatVnd(currentCycleBilling.TotalCostIncVatVnd, lang);
                 TryQueueAlert(
                     fired,
                     AlertKind.Budget100,
                     AlertSeverity.Critical,
-                    "Ngân sách điện đạt 100% / Monthly Budget Reached",
-                    $"Tiêu thụ chu kỳ đã đạt {currentCycleBilling.TotalPcEnergyKwh:F2} kWh ({currentCycleBilling.TotalCostIncVatVnd:N0} VNĐ).",
+                    vi ? "Đã đạt 100% ngân sách điện" : "Monthly Electricity Budget Reached",
+                    vi
+                        ? $"Tiêu thụ chu kỳ đã đạt {kwhStr} ({costStr})."
+                        : $"Cycle consumption reached {kwhStr} ({costStr}).",
                     nowUtc,
                     "budget-100",
                     policy);
             }
             else if (maxRatio >= 0.80)
             {
+                var kwhStr = WattScopeFormatter.FormatKwh((double)currentCycleBilling.TotalPcEnergyKwh, lang);
+                var costStr = WattScopeFormatter.FormatVnd(currentCycleBilling.TotalCostIncVatVnd, lang);
                 TryQueueAlert(
                     fired,
                     AlertKind.Budget80,
                     AlertSeverity.Warning,
-                    "Cảnh báo 80% ngân sách điện / 80% Budget Warning",
-                    $"Tiêu thụ chu kỳ đã đạt {maxRatio * 100.0:F0}% ngưỡng ({currentCycleBilling.TotalPcEnergyKwh:F2} kWh / {currentCycleBilling.TotalCostIncVatVnd:N0} VNĐ).",
+                    vi ? "Cảnh báo đạt 80% ngân sách điện" : "80% Electricity Budget Warning",
+                    vi
+                        ? $"Tiêu thụ chu kỳ đã đạt {maxRatio * 100.0:F0}% ngưỡng ({kwhStr} / {costStr})."
+                        : $"Cycle consumption reached {maxRatio * 100.0:F0}% of budget ({kwhStr} / {costStr}).",
                     nowUtc,
                     "budget-80",
                     policy);
@@ -103,12 +128,16 @@ public sealed class NotificationService : INotificationService
 
             if ((nowUtc - started).TotalSeconds >= Math.Max(0, policy.SpikeDurationSeconds))
             {
+                var totalStr = WattScopeFormatter.FormatWatts(breakdown.PTotalWatts, lang);
+                var thresholdStr = WattScopeFormatter.FormatWatts(policy.PowerSpikeWatts, lang);
                 TryQueueAlert(
                     fired,
                     AlertKind.PowerSpike,
                     AlertSeverity.Warning,
-                    "Công suất tăng đột biến / Sustained Power Spike",
-                    $"Tổng công suất đạt {breakdown.PTotalWatts:F1} W vượt ngưỡng {policy.PowerSpikeWatts:F0} W trong {(nowUtc - started).TotalSeconds:F0}s.",
+                    vi ? "Công suất tăng cao liên tục" : "Sustained Power Spike",
+                    vi
+                        ? $"Tổng công suất đạt {totalStr}, vượt ngưỡng {thresholdStr} trong {(nowUtc - started).TotalSeconds:F0} giây."
+                        : $"Total power reached {totalStr}, exceeding {thresholdStr} for {(nowUtc - started).TotalSeconds:F0}s.",
                     nowUtc,
                     "power-spike",
                     policy);
@@ -150,8 +179,12 @@ public sealed class NotificationService : INotificationService
                     fired,
                     isMeter ? AlertKind.SmartMeterOffline : AlertKind.SensorDisconnected,
                     AlertSeverity.Warning,
-                    isMeter ? "Mất kết nối Smart Meter / Smart Meter Offline" : "Mất tín hiệu cảm biến / Sensor Disconnected",
-                    $"{cap.ComponentName} ({cap.ProviderName}): {cap.DiagnosticDetail}",
+                    isMeter
+                        ? (vi ? "Mất kết nối thiết bị đo điện" : "Smart Meter Offline")
+                        : (vi ? "Mất tín hiệu cảm biến" : "Sensor Disconnected"),
+                    string.IsNullOrWhiteSpace(cap.DiagnosticDetail)
+                        ? cap.ComponentName
+                        : $"{cap.ComponentName}: {cap.DiagnosticDetail}",
                     nowUtc,
                     isMeter ? $"smartmeter-offline:{key}" : $"sensor-disconnect:{key}",
                     policy);
@@ -182,12 +215,15 @@ public sealed class NotificationService : INotificationService
 
         var fired = new List<AlertNotification>(1);
         var nowUtc = _clock();
+        var vi = WattScopeFormatter.IsVietnamese(Volatile.Read(ref _language));
         TryQueueAlert(
             fired,
             AlertKind.TariffUpdated,
             AlertSeverity.Info,
-            "Đã cập nhật biểu giá EVN / EVN Tariff Updated",
-            $"Đã áp dụng biểu giá {outcome.Schedule.VersionId} từ {outcome.SourceUrl}.",
+            vi ? "Đã cập nhật biểu giá điện EVN" : "EVN Tariff Updated",
+            vi
+                ? $"Đã áp dụng biểu giá {outcome.Schedule.VersionId} từ {outcome.SourceUrl}."
+                : $"Applied tariff schedule {outcome.Schedule.VersionId} from {outcome.SourceUrl}.",
             nowUtc,
             $"tariff-updated:{outcome.Schedule.VersionId}",
             policy);
@@ -206,6 +242,7 @@ public sealed class NotificationService : INotificationService
         cancellationToken.ThrowIfCancellationRequested();
 
         var nowUtc = _clock();
+        var vi = WattScopeFormatter.IsVietnamese(Volatile.Read(ref _language));
         var severity = outcome.Status is TariffUpdateStatus.Updated or TariffUpdateStatus.AlreadyUpToDate
             ? AlertSeverity.Info
             : AlertSeverity.Warning;
@@ -213,20 +250,24 @@ public sealed class NotificationService : INotificationService
         var (title, message) = outcome.Status switch
         {
             TariffUpdateStatus.Updated => (
-                "Đã cập nhật biểu giá EVN / EVN Tariff Updated",
-                $"Đã áp dụng biểu giá {outcome.Schedule?.VersionId ?? "mới"} từ {outcome.SourceUrl}."),
+                vi ? "Đã cập nhật biểu giá điện EVN" : "EVN Tariff Updated",
+                vi
+                    ? $"Đã áp dụng biểu giá {outcome.Schedule?.VersionId ?? "mới"} từ {outcome.SourceUrl}."
+                    : $"Applied tariff schedule {outcome.Schedule?.VersionId ?? "latest"} from {outcome.SourceUrl}."),
             TariffUpdateStatus.AlreadyUpToDate => (
-                "Biểu giá EVN đang là mới nhất / EVN Tariff Up to Date",
+                vi ? "Biểu giá EVN đang là mới nhất" : "EVN Tariff Is Up to Date",
                 $"{outcome.Schedule?.VersionId ?? "EVN"} — {outcome.Message}"),
             TariffUpdateStatus.OfflineCachedFallback => (
-                "Không thể kết nối EVN — dùng biểu giá lưu trữ / EVN Offline Fallback",
+                vi ? "Không thể kết nối EVN — đang dùng bản lưu trữ" : "EVN Unreachable — Using Cached Tariff",
                 $"{outcome.Schedule?.VersionId ?? "Cached"} — {outcome.Message}"),
             TariffUpdateStatus.UnverifiedRejected => (
-                "Từ chối biểu giá chưa xác minh / Unverified Tariff Rejected",
+                vi ? "Từ chối biểu giá chưa xác minh" : "Unverified Tariff Rejected",
                 outcome.Message),
             _ => (
-                "Kiểm tra biểu giá điện thất bại / Tariff Check Failed",
-                string.IsNullOrWhiteSpace(outcome.Message) ? "Không thể kiểm tra cập nhật giá điện." : outcome.Message)
+                vi ? "Kiểm tra biểu giá điện không thành công" : "Tariff Check Failed",
+                string.IsNullOrWhiteSpace(outcome.Message)
+                    ? (vi ? "Không thể kiểm tra cập nhật giá điện." : "Unable to check for electricity tariff updates.")
+                    : outcome.Message)
         };
 
         var alert = new AlertNotification(
@@ -259,10 +300,11 @@ public sealed class NotificationService : INotificationService
 
         var fired = new List<AlertNotification>(1);
         var nowUtc = _clock();
+        var vi = WattScopeFormatter.IsVietnamese(Volatile.Read(ref _language));
         var severity = report.Passed ? AlertSeverity.Warning : AlertSeverity.Critical;
         var title = report.Passed
-            ? "Đã tự động khôi phục CSDL từ bản sao lưu / DB Auto-Restored"
-            : "Lỗi toàn vẹn cơ sở dữ liệu / Database Integrity Alert";
+            ? (vi ? "Đã tự động khôi phục dữ liệu từ bản sao lưu" : "Database Auto-Restored from Backup")
+            : (vi ? "Cảnh báo lỗi toàn vẹn cơ sở dữ liệu" : "Database Integrity Alert");
 
         TryQueueAlert(
             fired,

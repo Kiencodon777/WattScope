@@ -13,7 +13,7 @@ public sealed record MonitorBrightnessCalibrationProfile
     public required string MonitorId { get; init; }
     public required string MonitorName { get; init; }
     public double MinWatts { get; init; } = 12.0;
-    public double MaxWatts { get; init; } = 38.0;
+    public double MaxWatts { get; init; } = 32.0;
     public double StandbyWatts { get; init; } = 0.5;
     public double GammaExponent { get; init; } = 1.2;
     public DateTimeOffset UpdatedUtc { get; init; }

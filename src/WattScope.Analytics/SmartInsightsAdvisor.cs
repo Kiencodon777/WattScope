@@ -11,8 +11,14 @@ public sealed class SmartInsightsAdvisor
         PeriodAnalyticsReport? monthReport,
         AppSettings settings,
         TariffSchedule activeTariff,
-        PowerStateKind currentPowerState)
+        PowerStateKind currentPowerState,
+        bool requireSufficientData = false)
     {
+        if (requireSufficientData && monthReport is not null && !monthReport.HasSufficientData)
+        {
+            return Array.Empty<EnergyInsight>();
+        }
+
         var insights = new List<EnergyInsight>();
         var marginalRateVnd = ResolveMarginalRateIncVat(activeTariff, settings, monthReport);
 

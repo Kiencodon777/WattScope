@@ -23,4 +23,14 @@ public partial class MiniMonitorWindow : Window
             DragMove();
         }
     }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        if (DataContext is IDisposable disp)
+        {
+            disp.Dispose();
+        }
+        DataContext = null;
+        base.OnClosed(e);
+    }
 }

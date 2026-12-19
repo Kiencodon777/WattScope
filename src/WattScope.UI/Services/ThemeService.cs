@@ -21,12 +21,19 @@ public sealed class ThemeService : IDisposable
     private bool _listeningSystem;
 
     public bool IsDarkActive { get; private set; } = true;
+    public ThemePreference CurrentPreference => _preference;
     public bool EffectiveReduceMotion => _reduceMotion || _fullscreenReduced;
+    public TimeSpan TransitionDuration => EffectiveReduceMotion ? TimeSpan.Zero : TimeSpan.FromMilliseconds(150);
+
     public bool EnableDwmBackdrop
     {
         get => _enableDwmBackdrop;
         set
         {
+            if (_enableDwmBackdrop == value)
+            {
+                return;
+            }
             _enableDwmBackdrop = value;
             ApplyBackdropToAllWindows();
         }
@@ -51,6 +58,11 @@ public sealed class ThemeService : IDisposable
 
     public void SetThemePreference(ThemePreference preference)
     {
+        if (_preference == preference && _currentThemeDict is not null)
+        {
+            return;
+        }
+
         _preference = preference;
         ApplyTheme();
     }
@@ -61,6 +73,7 @@ public sealed class ThemeService : IDisposable
         {
             return;
         }
+
         _reduceMotion = reduceMotion;
         ApplyBackdropToAllWindows();
         ThemeOrMotionChanged?.Invoke(this, EventArgs.Empty);
@@ -72,6 +85,7 @@ public sealed class ThemeService : IDisposable
         {
             return;
         }
+
         _fullscreenReduced = isFullscreenGame;
         ApplyBackdropToAllWindows();
         ThemeOrMotionChanged?.Invoke(this, EventArgs.Empty);
@@ -98,7 +112,7 @@ public sealed class ThemeService : IDisposable
         }
         catch
         {
-            // Graceful fallback on Windows 10 or systems without DWM backdrop support.
+            // Safe fallback to solid/gradient canvas on Win 10 or systems without DWM backdrop.
         }
     }
 
@@ -114,7 +128,9 @@ public sealed class ThemeService : IDisposable
 
         IsDarkActive = useDark;
         var uri = new Uri(
-            useDark ? "pack://application:,,,/Themes/Dark.xaml" : "pack://application:,,,/Themes/Light.xaml",
+            useDark
+                ? "pack://application:,,,/WattScope;component/Themes/Dark.xaml"
+                : "pack://application:,,,/WattScope;component/Themes/Light.xaml",
             UriKind.Absolute);
 
         var app = Application.Current;
@@ -126,6 +142,19 @@ public sealed class ThemeService : IDisposable
             {
                 merged.Remove(_currentThemeDict);
             }
+
+            // Also remove any App.xaml-preloaded Dark.xaml / Light.xaml so last-wins lookup never shadows the active theme.
+            for (int i = merged.Count - 1; i >= 0; i--)
+            {
+                var src = merged[i].Source?.OriginalString;
+                if (src is not null &&
+                    (src.Contains("Themes/Dark.xaml", StringComparison.OrdinalIgnoreCase) ||
+                     src.Contains("Themes/Light.xaml", StringComparison.OrdinalIgnoreCase)))
+                {
+                    merged.RemoveAt(i);
+                }
+            }
+
             merged.Insert(0, newDict);
             _currentThemeDict = newDict;
         }
@@ -150,7 +179,8 @@ public sealed class ThemeService : IDisposable
 
     private void OnSystemPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
     {
-        if (_preference == ThemePreference.System && e.Category == UserPreferenceCategory.General)
+        if (_preference == ThemePreference.System &&
+            e.Category is UserPreferenceCategory.General or UserPreferenceCategory.Color)
         {
             Application.Current?.Dispatcher.BeginInvoke((Action)ApplyTheme);
         }
@@ -170,6 +200,7 @@ public sealed class ThemeService : IDisposable
         catch
         {
         }
+
         return false;
     }
 

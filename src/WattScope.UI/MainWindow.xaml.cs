@@ -19,12 +19,17 @@ public partial class MainWindow : Window
         _store = store;
         _themeService = themeService;
 
-        Loaded += (_, _) => _themeService.ApplyBackdrop(this);
+        Loaded += (_, _) =>
+        {
+            _themeService.ApplyBackdrop(this);
+            viewModel.UpdateSidebarForWidth(ActualWidth);
+        };
+        SizeChanged += (_, e) => viewModel.UpdateSidebarForWidth(e.NewSize.Width);
     }
 
     protected override void OnClosing(CancelEventArgs e)
     {
-        if (!AllowRealClose && _store.Settings.MinimizeToTray)
+        if (!AllowRealClose && _store.Settings.MinimizeToTray && !_store.Settings.CloseUiFreesMemory)
         {
             e.Cancel = true;
             Hide();
@@ -32,5 +37,15 @@ public partial class MainWindow : Window
         }
 
         base.OnClosing(e);
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        if (DataContext is IDisposable disp)
+        {
+            disp.Dispose();
+        }
+        DataContext = null;
+        base.OnClosed(e);
     }
 }

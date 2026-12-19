@@ -1,0 +1,450 @@
+<UserControl x:Class="WattScope.UI.Views.DevicesView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ctrl="clr-namespace:WattScope.UI.Controls"
+             xmlns:conv="clr-namespace:WattScope.UI.Converters">
+    <UserControl.Resources>
+        <conv:BoolToVisibilityConverter x:Key="BoolVis" />
+        <conv:EnumMatchConverter x:Key="EnumMatch" />
+        <conv:MeasurementTypeToBrushConverter x:Key="MeasBrush" />
+        <conv:NullableWattsConverter x:Key="NullableW" />
+    </UserControl.Resources>
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="0,0,6,12">
+            <!-- Header -->
+            <StackPanel Margin="0,0,0,14">
+                <TextBlock Text="{DynamicResource Devices.Title}" Style="{StaticResource PageHeaderStyle}" />
+                <TextBlock Text="{DynamicResource Devices.Subtitle}" Style="{StaticResource MutedBodyStyle}" Margin="0,3,0,0" />
+            </StackPanel>
+
+            <!-- Visual 4-Stage Power Flow Diagram -->
+            <Border Style="{StaticResource GlassCardStyle}" Margin="0,0,0,14">
+                <StackPanel>
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
+                        <TextBlock Text="{DynamicResource Devices.PowerFlowTitle}" Style="{StaticResource SectionTitleStyle}" />
+                        <Border Style="{StaticResource QuickGuideBadgeStyle}" ToolTip="{DynamicResource QuickGuide.PowerFlow}">
+                            <TextBlock Text="?" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource TextSecondaryBrush}"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                    </StackPanel>
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+
+                        <Border Grid.Column="0" Style="{StaticResource GlassSubCardStyle}">
+                            <StackPanel>
+                                <TextBlock Text="{DynamicResource Common.DcPower}" Style="{StaticResource KpiLabelStyle}" />
+                                <TextBlock Text="{Binding PDcText}" Style="{StaticResource KpiValueStyle}" FontSize="19"
+                                           Foreground="{DynamicResource InfoBrush}" Margin="0,4,0,0" />
+                            </StackPanel>
+                        </Border>
+
+                        <TextBlock Grid.Column="1" Text="→" FontSize="18" FontWeight="Bold" Foreground="{DynamicResource TextMutedBrush}"
+                                   VerticalAlignment="Center" Margin="6,0" />
+
+                        <Border Grid.Column="2" Style="{StaticResource GlassSubCardStyle}">
+                            <StackPanel>
+                                <TextBlock Text="{DynamicResource Common.PsuLoss}" Style="{StaticResource KpiLabelStyle}" />
+                                <TextBlock Text="{Binding PPsuLossText}" Style="{StaticResource KpiValueStyle}" FontSize="19"
+                                           Foreground="{DynamicResource WarningBrush}" Margin="0,4,0,0" />
+                                <TextBlock Text="{Binding PsuEfficiencyText, StringFormat='η {0}'}" Style="{StaticResource CaptionStyle}" />
+                            </StackPanel>
+                        </Border>
+
+                        <TextBlock Grid.Column="3" Text="+" FontSize="18" FontWeight="Bold" Foreground="{DynamicResource TextMutedBrush}"
+                                   VerticalAlignment="Center" Margin="6,0" />
+
+                        <Border Grid.Column="4" Style="{StaticResource GlassSubCardStyle}">
+                            <StackPanel>
+                                <TextBlock Text="{DynamicResource Common.Monitors}" Style="{StaticResource KpiLabelStyle}" />
+                                <TextBlock Text="{Binding PMonitorsExternalText}" Style="{StaticResource KpiValueStyle}" FontSize="19"
+                                           Foreground="{DynamicResource AccentVioletBrush}" Margin="0,4,0,0" />
+                            </StackPanel>
+                        </Border>
+
+                        <TextBlock Grid.Column="5" Text="=" FontSize="18" FontWeight="Bold" Foreground="{DynamicResource TextMutedBrush}"
+                                   VerticalAlignment="Center" Margin="6,0" />
+
+                        <Border Grid.Column="6" Style="{StaticResource GlassSubCardStyle}" BorderBrush="{DynamicResource AccentEmeraldBrush}">
+                            <StackPanel>
+                                <TextBlock Text="{DynamicResource Common.TotalPower}" Style="{StaticResource KpiLabelStyle}" />
+                                <TextBlock Text="{Binding PTotalText}" Style="{StaticResource KpiValueStyle}" FontSize="19"
+                                           Foreground="{DynamicResource AccentEmeraldBrush}" Margin="0,4,0,0" />
+                                <TextBlock Text="{Binding PPcAcText, StringFormat='PC: {0}'}" Style="{StaticResource CaptionStyle}" />
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+
+                    <!-- Advanced Deduplication Notes Expander (Hidden in Simple Mode) -->
+                    <Expander Margin="0,12,0,0"
+                              Visibility="{Binding IsAdvancedMode, Converter={StaticResource BoolVis}}"
+                              Header="{DynamicResource Devices.DedupExpanderHeader}">
+                        <StackPanel>
+                            <TextBlock Text="{DynamicResource Devices.DedupNotesLabel}" FontWeight="SemiBold" Margin="0,0,0,4" />
+                            <ItemsControl ItemsSource="{Binding DeduplicationNotes}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding}" Style="{StaticResource CaptionStyle}" Margin="0,1" />
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </Expander>
+                </StackPanel>
+            </Border>
+
+            <!-- GROUP 1: Core Components (Click-to-Expand Minimal Cards) -->
+            <Border Style="{StaticResource GlassCardStyle}" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="{DynamicResource Devices.GroupCore}" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,10" />
+                    <ItemsControl ItemsSource="{Binding CoreComponents}"
+                                  VirtualizingPanel.IsVirtualizing="True"
+                                  VirtualizingPanel.VirtualizationMode="Recycling">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Style="{StaticResource GlassSubCardStyle}" Margin="0,0,0,8">
+                                    <StackPanel>
+                                        <Button Command="{Binding ToggleExpandCommand}"
+                                                Background="Transparent"
+                                                BorderThickness="0"
+                                                HorizontalContentAlignment="Stretch"
+                                                Cursor="Hand"
+                                                Padding="0">
+                                            <Button.Template>
+                                                <ControlTemplate TargetType="Button">
+                                                    <ContentPresenter />
+                                                </ControlTemplate>
+                                            </Button.Template>
+                                            <DockPanel>
+                                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <Border Background="{DynamicResource GlassCardBrush}"
+                                                            BorderBrush="{Binding MeasurementType, Converter={StaticResource MeasBrush}}"
+                                                            BorderThickness="1"
+                                                            CornerRadius="6"
+                                                            Padding="7,2"
+                                                            Margin="0,0,10,0">
+                                                        <TextBlock Text="{Binding ProvenanceText}" FontSize="11"
+                                                                   Foreground="{Binding MeasurementType, Converter={StaticResource MeasBrush}}" />
+                                                    </Border>
+                                                    <TextBlock Text="{Binding WattsText}" FontWeight="Bold" FontSize="15"
+                                                               Typography.NumeralAlignment="Tabular"
+                                                               Foreground="{DynamicResource TextPrimaryBrush}" />
+                                                </StackPanel>
+                                                <StackPanel>
+                                                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" />
+                                                    <TextBlock Text="{Binding CategoryLabel}" Style="{StaticResource CaptionStyle}" />
+                                                </StackPanel>
+                                            </DockPanel>
+                                        </Button>
+
+                                        <StackPanel Visibility="{Binding IsExpanded, Converter={StaticResource BoolVis}}" Margin="0,8,0,0">
+                                            <Separator Margin="0,0,0,6" />
+                                            <TextBlock Text="{Binding DetailSummary}" Style="{StaticResource MutedBodyStyle}" />
+                                            <TextBlock Text="{Binding AdvancedDetail}"
+                                                       Style="{StaticResource CaptionStyle}"
+                                                       Margin="0,3,0,0"
+                                                       Visibility="{Binding DataContext.IsAdvancedMode, RelativeSource={RelativeSource AncestorType=UserControl}, Converter={StaticResource BoolVis}}" />
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </Border>
+
+            <!-- GROUP 2 & 3: Monitors + External Devices -->
+            <Grid Margin="0,0,0,14">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="12" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <!-- Monitors -->
+                <Border Grid.Column="0" Style="{StaticResource GlassCardStyle}">
+                    <StackPanel>
+                        <TextBlock Text="{DynamicResource Devices.GroupMonitors}" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,10" />
+                        <ItemsControl ItemsSource="{Binding MonitorCards}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Style="{StaticResource GlassSubCardStyle}" Margin="0,0,0,8">
+                                        <StackPanel>
+                                            <Button Command="{Binding ToggleExpandCommand}" Cursor="Hand" Padding="0">
+                                                <Button.Template>
+                                                    <ControlTemplate TargetType="Button">
+                                                        <ContentPresenter />
+                                                    </ControlTemplate>
+                                                </Button.Template>
+                                                <DockPanel>
+                                                    <TextBlock DockPanel.Dock="Right" Text="{Binding WattsText}" FontWeight="Bold"
+                                                               Typography.NumeralAlignment="Tabular"
+                                                               Foreground="{DynamicResource AccentEmeraldBrush}" VerticalAlignment="Center" />
+                                                    <StackPanel>
+                                                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" />
+                                                        <TextBlock Text="{Binding ProvenanceText}" Style="{StaticResource CaptionStyle}" />
+                                                    </StackPanel>
+                                                </DockPanel>
+                                            </Button>
+                                            <TextBlock Text="{Binding DetailSummary}"
+                                                       Style="{StaticResource MutedBodyStyle}"
+                                                       Margin="0,6,0,0"
+                                                       Visibility="{Binding IsExpanded, Converter={StaticResource BoolVis}}" />
+                                        </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+
+                        <Expander Header="{DynamicResource Devices.ManageMonitorsHeader}" Margin="0,4,0,0">
+                            <StackPanel>
+                                <ItemsControl ItemsSource="{Binding ConfiguredMonitors}" Margin="0,0,0,8">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <DockPanel Margin="0,3">
+                                                <Button DockPanel.Dock="Right" Content="×" Style="{StaticResource DangerButtonStyle}" Padding="8,2"
+                                                        Command="{Binding DataContext.DeleteMonitorCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                        CommandParameter="{Binding}" />
+                                                <TextBlock Text="{Binding Name}" VerticalAlignment="Center" Foreground="{DynamicResource TextPrimaryBrush}" />
+                                            </DockPanel>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                                <TextBox Text="{Binding NewMonitorName, UpdateSourceTrigger=PropertyChanged}" ToolTip="{DynamicResource Devices.MonitorNameTooltip}" Margin="0,0,0,6" />
+                                <Grid Margin="0,0,0,6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="8" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox Grid.Column="0" Text="{Binding NewMonitorMinWatts}" ToolTip="{DynamicResource Devices.MonitorMinWattsTooltip}" />
+                                    <TextBox Grid.Column="2" Text="{Binding NewMonitorMaxWatts}" ToolTip="{DynamicResource Devices.MonitorMaxWattsTooltip}" />
+                                </Grid>
+                                <CheckBox Content="{DynamicResource Devices.MonitorDdcCi}" IsChecked="{Binding NewMonitorUseDdcCi}" Margin="0,0,0,8" />
+                                <Button Content="{DynamicResource Common.Save}" Style="{StaticResource AccentButtonStyle}"
+                                        Command="{Binding AddOrUpdateMonitorCommand}" />
+                            </StackPanel>
+                        </Expander>
+                    </StackPanel>
+                </Border>
+
+                <!-- External Devices -->
+                <Border Grid.Column="2" Style="{StaticResource GlassCardStyle}">
+                    <StackPanel>
+                        <TextBlock Text="{DynamicResource Devices.GroupExternal}" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,10" />
+                        <ItemsControl ItemsSource="{Binding ConfiguredExternalDevices}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Style="{StaticResource GlassSubCardStyle}" Margin="0,0,0,8">
+                                        <DockPanel>
+                                            <Button DockPanel.Dock="Right" Content="×" Style="{StaticResource DangerButtonStyle}" Padding="8,2"
+                                                    Command="{Binding DataContext.DeleteExternalDeviceCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                    CommandParameter="{Binding}" />
+                                            <StackPanel>
+                                                <TextBlock Text="{Binding Name}" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" />
+                                                <TextBlock Text="{Binding Watts, StringFormat='{}{0:N1} W'}" Style="{StaticResource CaptionStyle}" />
+                                            </StackPanel>
+                                        </DockPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+
+                        <Expander Header="{DynamicResource Devices.AddExternalHeader}" Margin="0,4,0,0">
+                            <StackPanel>
+                                <TextBox Text="{Binding NewExternalName, UpdateSourceTrigger=PropertyChanged}" ToolTip="{DynamicResource Devices.ExternalNameTooltip}" Margin="0,0,0,6" />
+                                <TextBox Text="{Binding NewExternalWatts}" ToolTip="{DynamicResource Devices.ExternalWattsTooltip}" Margin="0,0,0,6" />
+                                <CheckBox Content="{DynamicResource Devices.ExternalAlwaysOn}" IsChecked="{Binding NewExternalAlwaysOn}" Margin="0,0,0,8" />
+                                <Button Content="{DynamicResource Devices.AddExternalButton}" Style="{StaticResource AccentButtonStyle}"
+                                        Command="{Binding AddExternalDeviceCommand}" />
+                            </StackPanel>
+                        </Expander>
+
+                        <TextBlock Text="{Binding CrudStatusMessage}" Style="{StaticResource CaptionStyle}" Margin="0,6,0,0"
+                                   Foreground="{DynamicResource AccentEmeraldBrush}" />
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- GROUP 4: PSU Card (Click-to-Expand Curve) -->
+            <Border Style="{StaticResource GlassCardStyle}" Margin="0,0,0,14">
+                <StackPanel>
+                    <Button Command="{Binding TogglePsuExpandCommand}" Cursor="Hand" Padding="0">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <ContentPresenter />
+                            </ControlTemplate>
+                        </Button.Template>
+                        <DockPanel>
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Border Background="{DynamicResource WarningSoftBrush}"
+                                        BorderBrush="{DynamicResource WarningBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="6"
+                                        Padding="8,3"
+                                        Margin="0,0,10,0"
+                                        Visibility="{Binding IsPsuCalibrated, Converter={StaticResource BoolVis}, ConverterParameter=Invert}">
+                                    <TextBlock Text="{Binding PsuCalibrationBadgeText}" FontSize="11.5" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource WarningTextBrush}" />
+                                </Border>
+                                <Border Background="{DynamicResource AccentSoftBrush}"
+                                        BorderBrush="{DynamicResource AccentEmeraldBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="6"
+                                        Padding="8,3"
+                                        Margin="0,0,10,0"
+                                        Visibility="{Binding IsPsuCalibrated, Converter={StaticResource BoolVis}}">
+                                    <TextBlock Text="{Binding PsuCalibrationBadgeText}" FontSize="11.5" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource AccentEmeraldBrush}" />
+                                </Border>
+                                <TextBlock Text="{Binding PPsuLossText}" FontWeight="Bold" FontSize="16"
+                                           Typography.NumeralAlignment="Tabular"
+                                           Foreground="{DynamicResource WarningBrush}" />
+                            </StackPanel>
+                            <StackPanel>
+                                <TextBlock Text="{DynamicResource Devices.GroupPsu}" Style="{StaticResource SectionTitleStyle}" />
+                                <TextBlock Text="{Binding PsuModelName}" Style="{StaticResource MutedBodyStyle}" Margin="0,2,0,0" />
+                            </StackPanel>
+                        </DockPanel>
+                    </Button>
+
+                    <StackPanel Visibility="{Binding IsPsuExpanded, Converter={StaticResource BoolVis}}" Margin="0,12,0,0">
+                        <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                            <TextBlock Text="{DynamicResource Devices.PsuEfficiencyLabel}" Style="{StaticResource MutedBodyStyle}" />
+                            <TextBlock Text="{Binding PsuEfficiencyText}" Style="{StaticResource MutedBodyStyle}" Margin="4,0,0,0" FontWeight="SemiBold" />
+                            <TextBlock Text="  ·  " Foreground="{DynamicResource TextMutedBrush}" />
+                            <TextBlock Text="{DynamicResource Devices.PsuLoadLabel}" Style="{StaticResource MutedBodyStyle}" />
+                            <TextBlock Text="{Binding PsuLoadText}" Style="{StaticResource MutedBodyStyle}" Margin="4,0,0,0" FontWeight="SemiBold" />
+                        </StackPanel>
+                        <ctrl:PsuCurveChart Height="180"
+                                            CurvePoints="{Binding PsuCurvePoints}"
+                                            CurrentLoadFraction="{Binding PsuLoadFraction}"
+                                            CurrentEfficiency="{Binding PsuEfficiencyFraction}"
+                                            IsDarkTheme="{Binding IsDarkTheme}" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- GROUP 5: Applications (Grouped by App Name + System & Unallocated) -->
+            <Border Style="{StaticResource GlassCardStyle}">
+                <StackPanel>
+                    <DockPanel Margin="0,0,0,10">
+                        <StackPanel>
+                            <TextBlock Text="{DynamicResource Devices.GroupApps}" Style="{StaticResource SectionTitleStyle}" />
+                            <TextBlock Text="{Binding AppsSummaryLine}" Style="{StaticResource CaptionStyle}" Margin="0,2,0,0" />
+                        </StackPanel>
+
+                        <Border DockPanel.Dock="Right"
+                                HorizontalAlignment="Right"
+                                VerticalAlignment="Center"
+                                Background="{DynamicResource GlassElevatedBrush}"
+                                BorderBrush="{DynamicResource GlassBorderBrush}"
+                                BorderThickness="1"
+                                CornerRadius="9"
+                                Padding="3">
+                            <StackPanel Orientation="Horizontal">
+                                <RadioButton Style="{StaticResource SegmentedButtonStyle}" Content="{DynamicResource Devices.WindowLive}"
+                                             IsChecked="{Binding SelectedAppWindowIndex, Converter={StaticResource EnumMatch}, ConverterParameter=0, Mode=OneWay}"
+                                             Command="{Binding SelectAppWindowCommand}" CommandParameter="0" />
+                                <RadioButton Style="{StaticResource SegmentedButtonStyle}" Content="{DynamicResource Devices.Window1h}"
+                                             IsChecked="{Binding SelectedAppWindowIndex, Converter={StaticResource EnumMatch}, ConverterParameter=1, Mode=OneWay}"
+                                             Command="{Binding SelectAppWindowCommand}" CommandParameter="1" />
+                                <RadioButton Style="{StaticResource SegmentedButtonStyle}" Content="{DynamicResource Devices.Window24h}"
+                                             IsChecked="{Binding SelectedAppWindowIndex, Converter={StaticResource EnumMatch}, ConverterParameter=2, Mode=OneWay}"
+                                             Command="{Binding SelectAppWindowCommand}" CommandParameter="2" />
+                                <RadioButton Style="{StaticResource SegmentedButtonStyle}" Content="{DynamicResource Devices.Window7d}"
+                                             IsChecked="{Binding SelectedAppWindowIndex, Converter={StaticResource EnumMatch}, ConverterParameter=3, Mode=OneWay}"
+                                             Command="{Binding SelectAppWindowCommand}" CommandParameter="3" />
+                            </StackPanel>
+                        </Border>
+                    </DockPanel>
+
+                    <ItemsControl ItemsSource="{Binding AppGroups}"
+                                  VirtualizingPanel.IsVirtualizing="True"
+                                  VirtualizingPanel.VirtualizationMode="Recycling">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Style="{StaticResource GlassSubCardStyle}" Margin="0,0,0,6">
+                                    <StackPanel>
+                                        <Button Command="{Binding ToggleExpandCommand}" Cursor="Hand" Padding="0">
+                                            <Button.Template>
+                                                <ControlTemplate TargetType="Button">
+                                                    <ContentPresenter />
+                                                </ControlTemplate>
+                                            </Button.Template>
+                                            <DockPanel>
+                                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding EnergyWhText}" Style="{StaticResource CaptionStyle}" Margin="0,0,12,0" />
+                                                    <TextBlock Text="{Binding WattsText}" FontWeight="Bold" Typography.NumeralAlignment="Tabular"
+                                                               Foreground="{DynamicResource AccentEmeraldBrush}" />
+                                                </StackPanel>
+                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding AppName}" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" />
+                                                    <TextBlock Text="{Binding ProcessCountBadge}" Foreground="{DynamicResource TextMutedBrush}"
+                                                               FontSize="12" Margin="6,0,0,0" VerticalAlignment="Center" />
+                                                    <TextBlock Text="{Binding CpuText, StringFormat='  · CPU {0}'}" Style="{StaticResource CaptionStyle}" VerticalAlignment="Center" />
+                                                    <TextBlock Text="{Binding GpuText, StringFormat=' · GPU {0}'}" Style="{StaticResource CaptionStyle}" VerticalAlignment="Center" />
+                                                </StackPanel>
+                                            </DockPanel>
+                                        </Button>
+
+                                        <ItemsControl ItemsSource="{Binding ChildProcesses}"
+                                                      Visibility="{Binding IsExpanded, Converter={StaticResource BoolVis}}"
+                                                      Margin="12,8,0,0">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <DockPanel Margin="0,2">
+                                                        <TextBlock DockPanel.Dock="Right" Text="{Binding AttributedWatts, Converter={StaticResource NullableW}}"
+                                                                   Style="{StaticResource CaptionStyle}" Typography.NumeralAlignment="Tabular" />
+                                                        <TextBlock Style="{StaticResource CaptionStyle}">
+                                                            <Run Text="{Binding ProcessName}" />
+                                                            <Run Text=" (PID " />
+                                                            <Run Text="{Binding Pid}" />
+                                                            <Run Text=")" />
+                                                        </TextBlock>
+                                                    </DockPanel>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+
+                    <!-- Explicit System & Unallocated Rows -->
+                    <Grid Margin="0,8,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="10" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Border Grid.Column="0" Style="{StaticResource GlassSubCardStyle}">
+                            <DockPanel>
+                                <TextBlock DockPanel.Dock="Right" Text="{Binding SystemBackgroundText}" FontWeight="SemiBold"
+                                           Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource InfoBrush}" />
+                                <TextBlock Text="{DynamicResource Devices.SystemBackground}" Foreground="{DynamicResource TextSecondaryBrush}" />
+                            </DockPanel>
+                        </Border>
+                        <Border Grid.Column="2" Style="{StaticResource GlassSubCardStyle}">
+                            <DockPanel>
+                                <TextBlock DockPanel.Dock="Right" Text="{Binding UnallocatedText}" FontWeight="SemiBold"
+                                           Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                <TextBlock Text="{DynamicResource Devices.Unallocated}" Foreground="{DynamicResource TextSecondaryBrush}" />
+                            </DockPanel>
+                        </Border>
+                    </Grid>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

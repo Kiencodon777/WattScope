@@ -5,7 +5,7 @@ namespace WattScope.Calibration;
 
 public sealed record CalibrationServiceOptions
 {
-    public double PsuRatedWatts { get; init; } = 550.0;
+    public double PsuRatedWatts { get; init; } = 450.0;
     public string? PersistenceFilePath { get; init; }
 }
 
@@ -104,7 +104,7 @@ public sealed class CalibrationService : ICalibrationService
             return baseProfile;
         }
 
-        var rated = _options.PsuRatedWatts > 10.0 ? _options.PsuRatedWatts : 550.0;
+        var rated = _options.PsuRatedWatts > 10.0 ? _options.PsuRatedWatts : 450.0;
         var calibratedCurve = BuildCalibratedPsuCurve(validSamples, rated, baseProfile.CalibratedPsuCurve);
 
         var scaleFactors = new Dictionary<string, double>(baseProfile.WorkloadScaleFactors, StringComparer.OrdinalIgnoreCase);
@@ -180,7 +180,7 @@ public sealed class CalibrationService : ICalibrationService
             .ToList();
 
         double minW = 12.0;
-        double maxW = 38.0;
+        double maxW = 32.0;
         const double gamma = 1.2;
 
         if (ordered.Count >= 2)

@@ -1,0 +1,304 @@
+<UserControl x:Class="WattScope.UI.Views.BillingPageView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:conv="clr-namespace:WattScope.UI.Converters">
+    <UserControl.Resources>
+        <conv:BoolToVisibilityConverter x:Key="BoolVis" />
+        <conv:VndFormatConverter x:Key="VndFmt" />
+        <conv:KwhFormatConverter x:Key="KwhFmt" />
+        <conv:DateTimeLocalConverter x:Key="DateFmt" />
+    </UserControl.Resources>
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="0,0,6,12">
+            <!-- Header -->
+            <StackPanel Margin="0,0,0,14">
+                <TextBlock Text="{DynamicResource Billing.Title}" Style="{StaticResource PageHeaderStyle}" />
+                <TextBlock Text="{DynamicResource Billing.Subtitle}" Style="{StaticResource MutedBodyStyle}" Margin="0,3,0,0" />
+            </StackPanel>
+
+            <!-- PRIORITY 1: Current Cycle Cost & kWh + Active Tier -->
+            <Border Style="{StaticResource GlassCardStyle}" Margin="0,0,0,14">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel>
+                        <TextBlock Text="{Binding CyclePeriodText}" Style="{StaticResource KpiLabelStyle}" />
+                        <StackPanel Orientation="Horizontal" Margin="0,6,0,4" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding TotalCostIncVatText}" Style="{StaticResource HeroKpiValueStyle}"
+                                       Foreground="{DynamicResource AccentEmeraldBrush}" />
+                            <TextBlock Text="  ·  " FontSize="18" Foreground="{DynamicResource TextMutedBrush}"
+                                       VerticalAlignment="Bottom" Margin="0,0,0,4" />
+                            <TextBlock Text="{Binding TotalPcKwhText}" FontSize="20" FontWeight="SemiBold"
+                                       VerticalAlignment="Bottom" Margin="0,0,0,4"
+                                       Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource TextPrimaryBrush}" />
+                        </StackPanel>
+                        <TextBlock Text="{Binding CostBreakdownSubText}" Style="{StaticResource MutedBodyStyle}" />
+                    </StackPanel>
+
+                    <Border Grid.Column="1" VerticalAlignment="Center"
+                            Background="{DynamicResource AccentSoftBrush}"
+                            BorderBrush="{DynamicResource AccentEmeraldBrush}"
+                            BorderThickness="1" CornerRadius="10" Padding="12,8">
+                        <TextBlock Text="{Binding ActiveTierSummaryText}" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource AccentEmeraldBrush}" />
+                    </Border>
+                </Grid>
+            </Border>
+
+            <!-- PRIORITY 2: Billing Mode + Editable Inputs -->
+            <Border Style="{StaticResource GlassCardStyle}" Margin="0,0,0,14">
+                <StackPanel>
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
+                        <TextBlock Text="{DynamicResource Billing.ModeTitle}" Style="{StaticResource SectionTitleStyle}" />
+                        <Border Style="{StaticResource QuickGuideBadgeStyle}" ToolTip="{DynamicResource QuickGuide.BillingMode}">
+                            <TextBlock Text="?" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource TextSecondaryBrush}"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                    </StackPanel>
+
+                    <Grid Margin="0,0,0,10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="2*" />
+                            <ColumnDefinition Width="12" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="12" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+
+                        <StackPanel Grid.Column="0">
+                            <TextBlock Text="{DynamicResource Billing.ModeLabel}" Style="{StaticResource KpiLabelStyle}" Margin="0,0,0,4" />
+                            <ComboBox ItemsSource="{Binding BillingModeOptions}"
+                                      DisplayMemberPath="Label"
+                                      SelectedValuePath="Value"
+                                      SelectedValue="{Binding SelectedBillingMode, Mode=TwoWay}" />
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="2">
+                            <TextBlock Text="{DynamicResource Billing.CycleDayLabel}" Style="{StaticResource KpiLabelStyle}" Margin="0,0,0,4" />
+                            <TextBox Text="{Binding BillingCycleStartDay, UpdateSourceTrigger=PropertyChanged}" />
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="4" VerticalAlignment="Bottom">
+                            <CheckBox Content="{DynamicResource Billing.IncludeVatLabel}" IsChecked="{Binding IncludeVat}" Margin="0,0,0,6" />
+                        </StackPanel>
+                    </Grid>
+
+                    <TextBlock Text="{Binding BillingModeGuideText}" Style="{StaticResource MutedBodyStyle}" Margin="0,0,0,10" />
+
+                    <!-- Conditional inputs for FixedRate / HouseholdIncremental -->
+                    <Grid Margin="0,0,0,10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="12" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+
+                        <StackPanel Grid.Column="0" Visibility="{Binding IsFixedRateModeSelected, Converter={StaticResource BoolVis}}">
+                            <TextBlock Text="{DynamicResource Billing.FixedRateLabel}" Style="{StaticResource KpiLabelStyle}" Margin="0,0,0,4" />
+                            <TextBox Text="{Binding FixedRateVnd, UpdateSourceTrigger=PropertyChanged}" />
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="0" Visibility="{Binding IsHouseholdModeSelected, Converter={StaticResource BoolVis}}">
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                                <TextBlock Text="{DynamicResource Billing.HouseholdBaseLabel}" Style="{StaticResource KpiLabelStyle}" />
+                                <Border Style="{StaticResource QuickGuideBadgeStyle}" ToolTip="{DynamicResource QuickGuide.HouseholdBase}">
+                                    <TextBlock Text="?" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource TextSecondaryBrush}"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                            </StackPanel>
+                            <TextBox Text="{Binding BaseHouseholdMonthlyKwh, UpdateSourceTrigger=PropertyChanged}" />
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="2">
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                                <TextBlock Text="{DynamicResource Billing.MonthlyBudgetLabel}" Style="{StaticResource KpiLabelStyle}" />
+                                <Border Style="{StaticResource QuickGuideBadgeStyle}" ToolTip="{DynamicResource QuickGuide.Budget}">
+                                    <TextBlock Text="?" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource TextSecondaryBrush}"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                            </StackPanel>
+                            <TextBox Text="{Binding MonthlyBudgetVnd, UpdateSourceTrigger=PropertyChanged}" />
+                        </StackPanel>
+                    </Grid>
+
+                    <StackPanel Orientation="Horizontal">
+                        <Button Content="{DynamicResource Common.Save}" Style="{StaticResource AccentButtonStyle}"
+                                Command="{Binding SaveBillingSettingsCommand}" />
+                        <Button Content="{DynamicResource Common.Refresh}" Style="{StaticResource GlassButtonStyle}"
+                                Command="{Binding RecalculateCommand}" Margin="8,0,0,0" />
+                        <TextBlock Text="{Binding SaveStatus}" VerticalAlignment="Center" Margin="12,0,0,0"
+                                   Foreground="{DynamicResource AccentEmeraldBrush}" FontSize="12.5" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- PRIORITY 3 & 4: EVN Verification + Monthly Budget Progress -->
+            <Grid Margin="0,0,0,14">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="12" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <!-- EVN Tariff Verification -->
+                <Border Grid.Column="0" Style="{StaticResource GlassCardStyle}">
+                    <StackPanel>
+                        <DockPanel Margin="0,0,0,8">
+                            <TextBlock Text="{Binding DecisionTitle}" Style="{StaticResource SectionTitleStyle}" TextWrapping="Wrap" />
+                        </DockPanel>
+
+                        <Border Background="{DynamicResource AccentSoftBrush}"
+                                BorderBrush="{DynamicResource AccentEmeraldBrush}"
+                                BorderThickness="1" CornerRadius="8" Padding="10,6" Margin="0,0,0,8"
+                                Visibility="{Binding IsVerifiedFromOfficialWeb, Converter={StaticResource BoolVis}}">
+                            <TextBlock Text="{Binding VerificationBadgeText}" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource AccentEmeraldBrush}" TextWrapping="Wrap" />
+                        </Border>
+
+                        <Border Style="{StaticResource WarningBannerStyle}" Margin="0,0,0,8"
+                                Visibility="{Binding IsVerifiedFromOfficialWeb, Converter={StaticResource BoolVis}, ConverterParameter=Invert}">
+                            <TextBlock Text="{Binding VerificationBadgeText}" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource WarningTextBrush}" TextWrapping="Wrap" />
+                        </Border>
+
+                        <TextBlock Text="{Binding TariffMetadataText}" Style="{StaticResource CaptionStyle}"
+                                   TextWrapping="Wrap" Margin="0,0,0,8" />
+
+                        <WrapPanel>
+                            <Button Content="{DynamicResource Billing.CheckEvnNow}" Style="{StaticResource GlassButtonStyle}"
+                                    Command="{Binding CheckOfficialUpdatesCommand}" Margin="0,0,8,4" />
+                            <Button Content="{DynamicResource Billing.ImportManifest}" Style="{StaticResource GlassButtonStyle}"
+                                    Command="{Binding ImportLocalManifestCommand}" Margin="0,0,0,4"
+                                    Visibility="{Binding IsAdvancedMode, Converter={StaticResource BoolVis}}" />
+                        </WrapPanel>
+                        <TextBlock Text="{Binding TariffCheckMessage}" Style="{StaticResource CaptionStyle}" Margin="0,6,0,0" />
+                    </StackPanel>
+                </Border>
+
+                <!-- Budget Progress Bar -->
+                <Border Grid.Column="2" Style="{StaticResource GlassCardStyle}">
+                    <StackPanel VerticalAlignment="Center">
+                        <TextBlock Text="{DynamicResource Billing.BudgetTitle}" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,8" />
+                        <TextBlock Text="{Binding BudgetUsageText}" FontSize="15" FontWeight="SemiBold"
+                                   Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,10" />
+                        <ProgressBar Minimum="0" Maximum="100" Value="{Binding BudgetProgressPercent, Mode=OneWay}" Height="12">
+                            <ProgressBar.Style>
+                                <Style TargetType="ProgressBar" BasedOn="{StaticResource {x:Type ProgressBar}}">
+                                    <Setter Property="Foreground" Value="{DynamicResource AccentEmeraldBrush}" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding BudgetStateKind}" Value="Warning">
+                                            <Setter Property="Foreground" Value="{DynamicResource WarningBrush}" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding BudgetStateKind}" Value="Danger">
+                                            <Setter Property="Foreground" Value="{DynamicResource DangerBrush}" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </ProgressBar.Style>
+                        </ProgressBar>
+                        <TextBlock Text="{DynamicResource Billing.BudgetAlertHint}" Style="{StaticResource CaptionStyle}" Margin="0,8,0,0" />
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- PRIORITY 5: 3-Parameter What-If Cost Simulator -->
+            <Border Style="{StaticResource GlassCardStyle}" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="{DynamicResource Billing.SimulatorTitle}" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,10" />
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="12" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="12" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="16" />
+                            <ColumnDefinition Width="1.2*" />
+                        </Grid.ColumnDefinitions>
+
+                        <StackPanel Grid.Column="0">
+                            <TextBlock Text="{DynamicResource Billing.SimWattsLabel}" Style="{StaticResource KpiLabelStyle}" Margin="0,0,0,4" />
+                            <TextBox Text="{Binding SimDeltaWatts, UpdateSourceTrigger=PropertyChanged}" />
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="2">
+                            <TextBlock Text="{DynamicResource Billing.SimHoursLabel}" Style="{StaticResource KpiLabelStyle}" Margin="0,0,0,4" />
+                            <TextBox Text="{Binding SimHoursPerDay, UpdateSourceTrigger=PropertyChanged}" />
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="4">
+                            <TextBlock Text="{DynamicResource Billing.SimDaysLabel}" Style="{StaticResource KpiLabelStyle}" Margin="0,0,0,4" />
+                            <TextBox Text="{Binding SimDaysPerMonth, UpdateSourceTrigger=PropertyChanged}" />
+                        </StackPanel>
+
+                        <Border Grid.Column="6" Style="{StaticResource GlassSubCardStyle}">
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock Text="{DynamicResource Billing.SimResultLabel}" Style="{StaticResource KpiLabelStyle}" />
+                                <TextBlock Text="{Binding SimMonthlyCostText}" Style="{StaticResource KpiValueStyle}"
+                                           Foreground="{DynamicResource AccentEmeraldBrush}" Margin="0,2,0,2" />
+                                <TextBlock Style="{StaticResource CaptionStyle}">
+                                    <Run Text="{Binding SimMonthlyKwhText}" />
+                                    <Run Text=" · " />
+                                    <Run Text="{Binding SimMarginalRateText}" />
+                                </TextBlock>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <!-- PRIORITY 6: Expandable EVN Tier Table & Daily Reconciliation -->
+            <Expander Header="{DynamicResource Billing.TierTableHeader}">
+                <StackPanel>
+                    <DataGrid ItemsSource="{Binding TierLines}" MaxHeight="200" Margin="0,4,0,10">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Binding="{Binding TierNumber}" Width="60">
+                                <DataGridTextColumn.Header><TextBlock Text="{DynamicResource Billing.ColTier}" /></DataGridTextColumn.Header>
+                            </DataGridTextColumn>
+                            <DataGridTextColumn Binding="{Binding FromKwhInclusive}" Width="100">
+                                <DataGridTextColumn.Header><TextBlock Text="{DynamicResource Billing.ColFromKwh}" /></DataGridTextColumn.Header>
+                            </DataGridTextColumn>
+                            <DataGridTextColumn Binding="{Binding ToKwhExclusive}" Width="100">
+                                <DataGridTextColumn.Header><TextBlock Text="{DynamicResource Billing.ColToKwh}" /></DataGridTextColumn.Header>
+                            </DataGridTextColumn>
+                            <DataGridTextColumn Binding="{Binding KwhInTier, Converter={StaticResource KwhFmt}}" Width="120">
+                                <DataGridTextColumn.Header><TextBlock Text="{DynamicResource Billing.ColKwh}" /></DataGridTextColumn.Header>
+                            </DataGridTextColumn>
+                            <DataGridTextColumn Binding="{Binding UnitPriceExVatVnd, Converter={StaticResource VndFmt}}" Width="120">
+                                <DataGridTextColumn.Header><TextBlock Text="{DynamicResource Billing.ColUnitPrice}" /></DataGridTextColumn.Header>
+                            </DataGridTextColumn>
+                            <DataGridTextColumn Binding="{Binding CostExVatVnd, Converter={StaticResource VndFmt}}" Width="*">
+                                <DataGridTextColumn.Header><TextBlock Text="{DynamicResource Billing.ColAmount}" /></DataGridTextColumn.Header>
+                            </DataGridTextColumn>
+                        </DataGrid.Columns>
+                    </DataGrid>
+
+                    <TextBlock Text="{Binding ReconciliationNote}" Style="{StaticResource CaptionStyle}" Margin="0,0,0,6" />
+                    <DataGrid ItemsSource="{Binding DailyAttributions}" MaxHeight="200"
+                              Visibility="{Binding IsAdvancedMode, Converter={StaticResource BoolVis}}">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Binding="{Binding Date, Converter={StaticResource DateFmt}}" Width="130">
+                                <DataGridTextColumn.Header><TextBlock Text="{DynamicResource Billing.ColDate}" /></DataGridTextColumn.Header>
+                            </DataGridTextColumn>
+                            <DataGridTextColumn Binding="{Binding PcEnergyKwh, Converter={StaticResource KwhFmt}}" Width="130">
+                                <DataGridTextColumn.Header><TextBlock Text="{DynamicResource Billing.ColEnergy}" /></DataGridTextColumn.Header>
+                            </DataGridTextColumn>
+                            <DataGridTextColumn Binding="{Binding CostExVatVnd, Converter={StaticResource VndFmt}}" Width="130">
+                                <DataGridTextColumn.Header><TextBlock Text="{DynamicResource Billing.ColExVat}" /></DataGridTextColumn.Header>
+                            </DataGridTextColumn>
+                            <DataGridTextColumn Binding="{Binding VatVnd, Converter={StaticResource VndFmt}}" Width="110">
+                                <DataGridTextColumn.Header><TextBlock Text="{DynamicResource Billing.ColVat}" /></DataGridTextColumn.Header>
+                            </DataGridTextColumn>
+                            <DataGridTextColumn Binding="{Binding CostIncVatVnd, Converter={StaticResource VndFmt}}" Width="*">
+                                <DataGridTextColumn.Header><TextBlock Text="{DynamicResource Billing.ColTotal}" /></DataGridTextColumn.Header>
+                            </DataGridTextColumn>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </StackPanel>
+            </Expander>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

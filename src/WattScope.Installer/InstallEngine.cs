@@ -16,6 +16,7 @@ public sealed class InstallEngine
     private const string RunRegistrySubKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string RunValueName = "WattScope";
     private const string InstalledManifestName = "wattscope.install.manifest";
+    public const string AppVersion = "2.0.0";
 
     public async Task<(bool Success, string Summary)> InstallAsync(
         InstallOptions options,
@@ -399,6 +400,8 @@ public sealed class InstallEngine
 
     private static void StopRunningInstances(string targetDir)
     {
+        TryStopWindowsServiceAndWait();
+
         foreach (string procName in new[] { "WattScope", "WattScope.BackgroundService" })
         {
             try
@@ -507,8 +510,8 @@ public sealed class InstallEngine
                 return;
             }
 
-            key.SetValue("DisplayName", "WattScope – PC Energy Monitor");
-            key.SetValue("DisplayVersion", "1.0.0");
+            key.SetValue("DisplayName", "WattScope V2 – Giám sát điện năng PC");
+            key.SetValue("DisplayVersion", AppVersion);
             key.SetValue("Publisher", "WattScope");
             key.SetValue("DisplayIcon", uiExe);
             key.SetValue("InstallLocation", targetDir);
@@ -548,7 +551,19 @@ public sealed class InstallEngine
     {
         try
         {
-            RunSc($"create {PipeConstants.WindowsServiceName} binPath= \"\\\"{svcExe}\\\" --service\" start= auto DisplayName= \"{PipeConstants.WindowsServiceDisplayName}\"");
+            string binPathArg = $"\"\\\"{svcExe}\\\" --service\"";
+            var (queryExit, _) = RunScWithOutput($"query {PipeConstants.WindowsServiceName}");
+            if (queryExit == 0)
+            {
+                RunSc($"config {PipeConstants.WindowsServiceName} binPath= {binPathArg} start= auto DisplayName= \"{PipeConstants.WindowsServiceDisplayName}\"");
+            }
+            else
+            {
+                RunSc($"create {PipeConstants.WindowsServiceName} binPath= {binPathArg} start= auto DisplayName= \"{PipeConstants.WindowsServiceDisplayName}\"");
+            }
+
+            RunSc($"description {PipeConstants.WindowsServiceName} \"WattScope V2 – Dịch vụ nền giám sát công suất và điện năng PC liên tục.\"");
+            RunSc($"failure {PipeConstants.WindowsServiceName} reset= 86400 actions= restart/5000/restart/10000/restart/30000");
             RunSc($"start {PipeConstants.WindowsServiceName}");
         }
         catch
@@ -560,8 +575,41 @@ public sealed class InstallEngine
     {
         try
         {
-            RunSc($"stop {PipeConstants.WindowsServiceName}");
+            TryStopWindowsServiceAndWait();
             RunSc($"delete {PipeConstants.WindowsServiceName}");
+        }
+        catch
+        {
+        }
+    }
+
+    private static void TryStopWindowsServiceAndWait()
+    {
+        try
+        {
+            var (queryExit, queryOutput) = RunScWithOutput($"query {PipeConstants.WindowsServiceName}");
+            if (queryExit != 0)
+            {
+                return;
+            }
+
+            if (queryOutput.Contains("STOPPED", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            RunSc($"stop {PipeConstants.WindowsServiceName}");
+            var sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < 10000)
+            {
+                var (exit, output) = RunScWithOutput($"query {PipeConstants.WindowsServiceName}");
+                if (exit != 0 || output.Contains("STOPPED", StringComparison.OrdinalIgnoreCase))
+                {
+                    break;
+                }
+
+                Thread.Sleep(250);
+            }
         }
         catch
         {
@@ -578,6 +626,28 @@ public sealed class InstallEngine
             CreateNoWindow = true
         });
         p?.WaitForExit(5000);
+    }
+
+    private static (int ExitCode, string Output) RunScWithOutput(string args)
+    {
+        using var p = Process.Start(new ProcessStartInfo
+        {
+            FileName = "sc.exe",
+            Arguments = args,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        });
+        if (p is null)
+        {
+            return (-1, string.Empty);
+        }
+
+        string stdout = p.StandardOutput.ReadToEnd();
+        string stderr = p.StandardError.ReadToEnd();
+        p.WaitForExit(5000);
+        return (p.ExitCode, stdout + Environment.NewLine + stderr);
     }
 
     private static void ScheduleSelfDelete(string exePath, string? removeDirIfEmpty)

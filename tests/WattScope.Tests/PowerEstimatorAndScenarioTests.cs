@@ -3,6 +3,7 @@ using System.Net.Http;
 using System.Text;
 using WattScope.Calibration;
 using WattScope.Core.Enums;
+using WattScope.Core.Formatting;
 using WattScope.Core.Interfaces;
 using WattScope.Core.Models;
 using WattScope.Hardware;
@@ -687,5 +688,181 @@ public sealed class PowerEstimatorAndScenarioTests
         Assert.Equal(MeasurementType.UserConfigured, mon.MeasurementType);
         Assert.Equal(Math.Round(10.0 + Math.Pow(0.5, 1.2) * 20.0, 2), mon.PowerWatts!.Value, precision: 2);
         Assert.Equal(mon.PowerWatts!.Value, breakdown.PMonitorsWatts, precision: 2);
+    }
+
+    [Fact]
+    public void WattScopeFormatter_ViVnAndEnUs_FormatsCurrencyPowerEnergyDatesAndEnums()
+    {
+        Assert.Equal("158,4 W", WattScopeFormatter.FormatWatts(158.4, "vi-VN"));
+        Assert.Equal("158.4 W", WattScopeFormatter.FormatWatts(158.4, "en-US"));
+
+        Assert.Equal("0,489 kWh", WattScopeFormatter.FormatKwh(0.489, "vi-VN"));
+        Assert.Equal("0.489 kWh", WattScopeFormatter.FormatKwh(0.489, "en-US"));
+
+        Assert.Equal("1.250.000 đ", WattScopeFormatter.FormatVnd(1_250_000m, "vi-VN"));
+        Assert.Equal("1.250.000 đ", WattScopeFormatter.FormatVnd(1_250_000.0, "vi-VN"));
+        Assert.Equal("1,250,000 đ", WattScopeFormatter.FormatVnd(1_250_000m, "en-US"));
+
+        // 2026-12-19 08:30:00Z == 2026-12-19 15:30 +07:00
+        var utc = new DateTimeOffset(2026, 12, 19, 8, 30, 0, TimeSpan.Zero);
+        Assert.Equal("19/12/2026", WattScopeFormatter.FormatDate(utc, "vi-VN"));
+        Assert.Equal("15:30", WattScopeFormatter.FormatTime(utc, "vi-VN"));
+        Assert.Equal("19/12/2026 15:30", WattScopeFormatter.FormatDateTime(utc, "vi-VN"));
+        Assert.Equal("12/19/2026", WattScopeFormatter.FormatDate(utc, "en-US"));
+
+        Assert.Equal("Đo thực tế", WattScopeFormatter.LocalizeMeasurementType(MeasurementType.ExternalMeasured, "vi-VN"));
+        Assert.Equal("Cảm biến phần cứng", WattScopeFormatter.LocalizeMeasurementType(MeasurementType.HardwareReported, "vi-VN"));
+        Assert.Equal("Ước tính", WattScopeFormatter.LocalizeMeasurementType(MeasurementType.Estimated, "vi-VN"));
+        Assert.Equal("Chưa xác định", WattScopeFormatter.LocalizeMeasurementType(MeasurementType.Unavailable, "vi-VN"));
+
+        Assert.Equal("Đang nghỉ", WattScopeFormatter.LocalizePowerState(PowerStateKind.Idle, "vi-VN"));
+        Assert.Equal("Chơi game 3D", WattScopeFormatter.LocalizePowerState(PowerStateKind.GamingOr3D, "vi-VN"));
+        Assert.Equal("Gaming / 3D", WattScopeFormatter.LocalizePowerState(PowerStateKind.GamingOr3D, "en-US"));
+    }
+
+    [Fact]
+    public void MonitorProfileCatalog_AndGenericFallback_MatchMsiMp223And32WGeneric()
+    {
+        var mp223 = MonitorProfileCatalog.Match("MSI MP223");
+        Assert.NotNull(mp223);
+        Assert.Equal(8.5, mp223!.MinWatts, precision: 2);
+        Assert.Equal(22.0, mp223.MaxWatts, precision: 2);
+        Assert.Equal(0.5, mp223.StandbyWatts, precision: 2);
+
+        // Uncalibrated MSI MP223 at 70% brightness => 8.5 + 0.7^1.2 * (22.0 - 8.5) ~= 17.30 W (never 38 W)
+        var mp223Sample = new TelemetrySample
+        {
+            DeviceId = "monitor:msi_mp223:0",
+            ComponentId = "monitor:msi_mp223:0",
+            SensorId = "monitor:msi_mp223:0:ac_power",
+            SensorName = "MSI MP223",
+            Provider = "DdcCiMonitorProvider",
+            Category = ComponentCategory.Monitor,
+            TimestampUtc = NowUtc,
+            MonotonicTicks = 1_000_000L,
+            PowerWatts = null,
+            MeasurementScope = MeasurementScope.MonitorAc,
+            MeasurementType = MeasurementType.Estimated,
+            Confidence = ConfidenceInfo.Medium(),
+            Status = SensorStatus.Ok,
+            ExtraMetrics = new Dictionary<string, double>
+            {
+                ["brightness_pct"] = 70.0,
+                ["screen_on"] = 1.0
+            }
+        };
+
+        var breakdownMp223 = _estimator.ComputePowerBreakdown([mp223Sample], new PowerModelConfig());
+        var estMp223 = Assert.Single(breakdownMp223.ComponentSamples);
+        Assert.InRange(estMp223.PowerWatts!.Value, 16.0, 18.5);
+
+        // Screen off -> 0.5 W standby
+        var standbyBreakdown = _estimator.ComputePowerBreakdown(
+            [mp223Sample with { Status = SensorStatus.Sleeping, ExtraMetrics = new Dictionary<string, double> { ["screen_on"] = 0.0 } }],
+            new PowerModelConfig());
+        Assert.Equal(0.5, standbyBreakdown.PMonitorsWatts, precision: 2);
+
+        // Unknown generic monitor at 100% brightness => 32.0 W (not 38.0 W)
+        var genericCfg = new MonitorConfig { MonitorId = "mon:generic", Name = "Generic Display" };
+        Assert.Equal(12.0, genericCfg.MinWatts, precision: 2);
+        Assert.Equal(32.0, genericCfg.MaxWatts, precision: 2);
+        Assert.Equal(0.5, genericCfg.StandbyWatts, precision: 2);
+
+        var genericSample = mp223Sample with
+        {
+            DeviceId = "mon:unknown",
+            SensorId = "mon:unknown:ac",
+            SensorName = "Unknown Office LCD 24",
+            ExtraMetrics = new Dictionary<string, double> { ["brightness_pct"] = 100.0, ["screen_on"] = 1.0 }
+        };
+        var breakdownGeneric = _estimator.ComputePowerBreakdown([genericSample], new PowerModelConfig());
+        Assert.Equal(32.0, breakdownGeneric.PMonitorsWatts, precision: 2);
+    }
+
+    [Fact]
+    public void PsuV2Defaults_AndCalibrationProfileIsCalibrated_MatchV2Contracts()
+    {
+        var psu = new PsuConfig();
+        Assert.Equal(450.0, psu.RatedWatts, precision: 2);
+        Assert.Equal(PsuEfficiencyTier.Uncertified, psu.EfficiencyTier);
+        Assert.False(psu.IsUserConfigured);
+        Assert.Equal(450.0, PsuEfficiencyModel.DefaultRatedWatts, precision: 2);
+
+        var uncalibrated = new CalibrationProfile { Version = "uncalibrated-v1", SampleCount = 0 };
+        Assert.False(uncalibrated.IsCalibrated);
+
+        var calibrated = uncalibrated with { Version = "calibrated-v1", SampleCount = 3 };
+        Assert.True(calibrated.IsCalibrated);
+    }
+
+    [Fact]
+    public void NvmlGpuProvider_RefinedUEffAndSampleFreshness_RemainStrictlyBounded()
+    {
+        // GTX 1050 Ti (pLimit = 75W): P_idle = 6.5W; light 2D desktop (~22% GPU, 10% mem, 0.92 clockRatio) -> realistic ~21-24W
+        double lightW = NvmlGpuProvider.EstimateBoundedGpuWatts(
+            pLimit: 75.0,
+            utilGpuPct: 22.0,
+            utilMemPct: 10.0,
+            clockRatio: 0.92,
+            out double pIdle,
+            out double uEffLight);
+
+        Assert.Equal(6.5, pIdle, precision: 2);
+        Assert.InRange(lightW, 17.0, 26.0);
+        Assert.InRange(uEffLight, 0.15, 0.35);
+
+        // Full 3D load -> approaches enforced limit without exceeding 75W
+        double heavyW = NvmlGpuProvider.EstimateBoundedGpuWatts(
+            pLimit: 75.0,
+            utilGpuPct: 100.0,
+            utilMemPct: 90.0,
+            clockRatio: 1.0,
+            out _,
+            out _);
+        Assert.InRange(heavyW, 70.0, 75.0);
+
+        // nvmlDeviceGetSamples freshness & bound verification
+        ulong nowUs = 1_797_680_000_000_000UL;
+        bool okFresh = NvmlGpuProvider.TrySelectFreshValidPowerSample(
+            [(nowUs - 1_000_000UL, 24.5), (nowUs - 500_000UL, 26.2)],
+            nowUs,
+            pIdle: 6.5,
+            pLimit: 75.0,
+            out double selected,
+            out ulong newestTs);
+        Assert.True(okFresh);
+        Assert.Equal(26.2, selected, precision: 2);
+        Assert.Equal(nowUs - 500_000UL, newestTs);
+
+        // Stale (> 5s) or out-of-bounds (< P_idle or > P_limit) rejected cleanly
+        Assert.False(NvmlGpuProvider.TrySelectFreshValidPowerSample(
+            [(nowUs - 6_500_000UL, 25.0), (nowUs - 100_000UL, 0.0), (nowUs - 100_000UL, 120.0)],
+            nowUs,
+            pIdle: 6.5,
+            pLimit: 75.0,
+            out _,
+            out _));
+    }
+
+    [Fact]
+    public void UncalibratedCalibrationProfile_SampleCountZero_EnforcesMinimumErrorMarginAndV2Assumption()
+    {
+        var raw = new[]
+        {
+            Sample("cpu:pkg", "cpu0", ComponentCategory.CpuPackage, MeasurementScope.CpuPackage, 40.0)
+        };
+
+        var emptyCalibration = new CalibrationProfile
+        {
+            Version = "uncalibrated-v1",
+            SampleCount = 0
+        };
+
+        var breakdown = _estimator.ComputePowerBreakdown(raw, new PowerModelConfig(), emptyCalibration);
+
+        Assert.True(breakdown.OverallConfidence.ErrorMarginPercent >= 12.0);
+        Assert.Contains("450W (~72% efficiency)", breakdown.OverallConfidence.Assumptions);
+        Assert.DoesNotContain("80 PLUS Bronze", breakdown.OverallConfidence.Assumptions);
+        Assert.Contains("Using uncalibrated generic 450W (~72% efficiency) PSU efficiency curve assumption.", breakdown.DeduplicationNotes);
     }
 }

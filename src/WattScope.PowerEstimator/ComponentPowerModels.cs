@@ -94,15 +94,20 @@ public static class ComponentPowerModels
         var gpuUtil = TryGetNormalizedRatio(metrics, "gpu_util",
             TryGetNormalizedRatio(metrics, "gpu_utilization_pct",
                 TryGetNormalizedRatio(metrics, "windows_gpu_engine_pct", 0.0)));
+        var memUtil = TryGetNormalizedRatio(metrics, "mem_util",
+            TryGetNormalizedRatio(metrics, "memory_utilization_pct", 0.0));
         var clockRatio = TryGetNormalizedRatio(metrics, "clock_ratio", gpuUtil);
         var pIdle = TryGetPositive(metrics, "idle_watts", out var explicitIdle) ||
                     TryGetPositive(metrics, "idle_baseline_watts", out explicitIdle)
             ? Math.Min(explicitIdle, pLimit)
-            : Math.Clamp(pLimit * 0.10, 4.0, 25.0);
+            : (pLimit <= 80.0 ? 6.5 : Math.Clamp(pLimit * 0.09, 4.0, 20.0));
 
-        // SPEC §5.2.1: P_est = P_idle + (P_limit - P_idle) * (0.65 * gpu_util + 0.35 * clock_ratio)
-        var activity = Math.Clamp(0.65 * gpuUtil + 0.35 * clockRatio, 0.0, 1.0);
-        var pEst = pIdle + (pLimit - pIdle) * activity;
+        // Refined voltage-frequency u_eff model (SPEC §5.1.1)
+        var uEff = Math.Clamp(
+            0.70 * gpuUtil + 0.15 * memUtil + 0.15 * Math.Pow(clockRatio, 2.0) * Math.Max(0.25, gpuUtil + 0.20),
+            0.0,
+            1.0);
+        var pEst = pIdle + (pLimit - pIdle) * Math.Pow(uEff, 0.92);
 
         if ((TryGetPositive(metrics, "temp_c", out var tempC) ||
              TryGetPositive(metrics, "temperature_c", out tempC)) && tempC > 40.0)
@@ -375,10 +380,11 @@ public static class ComponentPowerModels
         int detectedMonitorCount)
     {
         var matched = FindMatchingMonitorConfig(sample, config, detectedMonitorCount);
+        var catalogSpec = matched is null ? MonitorProfileCatalog.ResolveOrDefault(sample.SensorName) : null;
 
-        var pMin = matched?.MinWatts ?? 12.0;
-        var pMax = matched?.MaxWatts ?? 38.0;
-        var standby = matched?.StandbyWatts ?? 0.5;
+        var pMin = matched?.MinWatts ?? catalogSpec?.MinWatts ?? 12.0;
+        var pMax = matched?.MaxWatts ?? catalogSpec?.MaxWatts ?? 32.0;
+        var standby = matched?.StandbyWatts ?? catalogSpec?.StandbyWatts ?? 0.5;
         var calibrated = matched?.IsUserCalibrated ?? false;
 
         var screenOn = true;

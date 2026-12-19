@@ -1,15 +1,18 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using WattScope.Core.Enums;
+using WattScope.Core.Formatting;
 using WattScope.Core.Models;
 using WattScope.UI.Services;
 
 namespace WattScope.UI.ViewModels;
 
-public sealed partial class MiniMonitorViewModel : ObservableObject
+public sealed partial class MiniMonitorViewModel : ObservableObject, IDisposable
 {
     private readonly AppStateStore _store;
     private readonly LocalizationService _localization;
+    private readonly ThemeService _themeService;
+    private bool _disposed;
 
     [ObservableProperty]
     private string _totalWattsText = "— W";
@@ -24,19 +27,19 @@ public sealed partial class MiniMonitorViewModel : ObservableObject
     private string _gpuWattsText = "GPU: — W";
 
     [ObservableProperty]
-    private string _todayKwhText = "0.000 kWh";
+    private string _todayKwhText = "0,000 kWh";
 
     [ObservableProperty]
-    private string _todayCostText = "0 VNĐ";
+    private string _todayCostText = "0 đ";
 
     [ObservableProperty]
-    private string _monthCostText = "Tháng này: 0 VNĐ";
+    private string _monthCostText = "Tháng này: 0 đ";
 
     [ObservableProperty]
     private string _activeTierText = "Bậc 1";
 
     [ObservableProperty]
-    private double _windowOpacity = 0.90;
+    private double _windowOpacity = 0.92;
 
     [ObservableProperty]
     private bool _isPositionLocked;
@@ -54,13 +57,18 @@ public sealed partial class MiniMonitorViewModel : ObservableObject
     {
         _store = store;
         _localization = localization;
+        _themeService = themeService;
         IsDarkTheme = themeService.IsDarkActive;
 
-        _store.SnapshotUpdated += (_, _) => Refresh();
-        _localization.LanguageChanged += (_, _) => Refresh();
-        themeService.ThemeOrMotionChanged += (_, _) => IsDarkTheme = themeService.IsDarkActive;
+        _store.SnapshotUpdated += OnSnapshotUpdated;
+        _localization.LanguageChanged += OnLanguageChanged;
+        _themeService.ThemeOrMotionChanged += OnThemeChanged;
         Refresh();
     }
+
+    private void OnSnapshotUpdated(object? sender, EventArgs e) => Refresh();
+    private void OnLanguageChanged(object? sender, EventArgs e) => Refresh();
+    private void OnThemeChanged(object? sender, EventArgs e) => IsDarkTheme = _themeService.IsDarkActive;
 
     [RelayCommand]
     private void ExpandMain() => ExpandMainRequested?.Invoke(this, EventArgs.Empty);
@@ -76,28 +84,32 @@ public sealed partial class MiniMonitorViewModel : ObservableObject
 
     private void Refresh()
     {
+        var lang = _localization.CurrentLanguage;
+        bool vi = _localization.IsVietnamese;
         var snap = _store.CurrentSnapshot;
         if (snap is null)
         {
             TotalWattsText = "— W";
-            PcAcWattsText = "Offline";
+            PcAcWattsText = vi ? "Ngoại tuyến" : "Offline";
             CpuWattsText = "CPU: — W";
             GpuWattsText = "GPU: — W";
-            MonthCostText = _localization.IsVietnamese ? "Tháng này: 0 VNĐ" : "Month: 0 VNĐ";
+            TodayKwhText = WattScopeFormatter.FormatKwh(0.0, lang);
+            TodayCostText = WattScopeFormatter.FormatVnd(0m, lang);
+            MonthCostText = vi ? $"Tháng này: {WattScopeFormatter.FormatVnd(0m, lang)}" : $"Month: {WattScopeFormatter.FormatVnd(0m, lang)}";
             return;
         }
 
         var dcSummary = snap.Breakdown.SummarizeDcComponents();
 
-        TotalWattsText = $"{snap.Breakdown.PTotalWatts:F1} W";
-        PcAcWattsText = $"PC {snap.Breakdown.PPcAcWatts:F1} W · DC {snap.Breakdown.PDcWatts:F1} W";
-        CpuWattsText = $"CPU: {dcSummary.CpuWatts:F1} W";
-        GpuWattsText = $"GPU: {dcSummary.GpuWatts:F1} W";
-        TodayKwhText = $"{snap.TodayEnergyKwh:F3} kWh";
-        TodayCostText = $"{snap.TodayCostVnd:N0} VNĐ";
-        MonthCostText = _localization.IsVietnamese
-            ? $"Tháng này: {snap.MonthCostVnd:N0} VNĐ"
-            : $"Month: {snap.MonthCostVnd:N0} VNĐ";
+        TotalWattsText = WattScopeFormatter.FormatWatts(snap.Breakdown.PTotalWatts, lang);
+        PcAcWattsText = $"PC {WattScopeFormatter.FormatWatts(snap.Breakdown.PPcAcWatts, lang)} · DC {WattScopeFormatter.FormatWatts(snap.Breakdown.PDcWatts, lang)}";
+        CpuWattsText = $"CPU: {WattScopeFormatter.FormatWatts(dcSummary.CpuWatts, lang)}";
+        GpuWattsText = $"GPU: {WattScopeFormatter.FormatWatts(dcSummary.GpuWatts, lang)}";
+        TodayKwhText = WattScopeFormatter.FormatKwh(snap.TodayEnergyKwh, lang);
+        TodayCostText = WattScopeFormatter.FormatVnd(snap.TodayCostVnd, lang);
+        MonthCostText = vi
+            ? $"Tháng này: {WattScopeFormatter.FormatVnd(snap.MonthCostVnd, lang)}"
+            : $"Month: {WattScopeFormatter.FormatVnd(snap.MonthCostVnd, lang)}";
 
         decimal cumKwh = (_store.Settings.BillingMode == BillingCalculationMode.HouseholdIncremental
             ? _store.Settings.BaseHouseholdMonthlyKwh
@@ -109,6 +121,18 @@ public sealed partial class MiniMonitorViewModel : ObservableObject
             ?? _store.ActiveTariff.Tiers.LastOrDefault();
 
         int tierNo = tier?.TierNumber ?? 1;
-        ActiveTierText = _localization.IsVietnamese ? $"EVN Bậc {tierNo}" : $"EVN Tier {tierNo}";
+        ActiveTierText = vi ? $"EVN Bậc {tierNo}" : $"EVN Tier {tierNo}";
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+        _disposed = true;
+        _store.SnapshotUpdated -= OnSnapshotUpdated;
+        _localization.LanguageChanged -= OnLanguageChanged;
+        _themeService.ThemeOrMotionChanged -= OnThemeChanged;
     }
 }

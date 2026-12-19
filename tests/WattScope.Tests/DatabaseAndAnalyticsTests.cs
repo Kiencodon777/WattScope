@@ -2,6 +2,7 @@ using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Text;
+using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using WattScope.Analytics;
 using WattScope.BillingEngine;
@@ -504,5 +505,605 @@ public sealed class DatabaseAndAnalyticsTests : IDisposable
 
         var summary = await db.GetSummaryAsync(t0.AddMinutes(-1), t0.AddMinutes(5));
         Assert.Equal(20 * 0.002, summary.TotalEnergyKwh, precision: 6);
+    }
+
+    [Fact]
+    public void ForecastCycleAndYear_ExcludesPreInstallDaysAndSetsHasSufficientData()
+    {
+        var forecaster = new EnergyForecasterAndSimulator(new VietnamBillingEngine());
+        var tariff = EvnReferenceSeeds.CreateDecision2892ReferenceSeed();
+        var cycleStart = new DateOnly(2026, 12, 1);
+        var cycleEnd = new DateOnly(2026, 12, 31);
+        var installDate = new DateOnly(2026, 12, 19);
+
+        // Day 1 of install: 0.489 kWh over 8.5 valid hours on Dec 19.
+        // Pre-install days Dec 1..18 MUST NOT be counted as 0 kWh in the rate denominator.
+        var day1Forecast = forecaster.ForecastCycleAndYear(
+            energySoFarKwh: 0.489m,
+            cycleStartDate: cycleStart,
+            cycleEndDate: cycleEnd,
+            asOfDate: installDate,
+            schedule: tariff,
+            firstTelemetryDateInCycle: installDate,
+            validTelemetryHours: 8.5,
+            validTelemetryDays: 1);
+
+        Assert.False(day1Forecast.HasSufficientData);
+        Assert.Equal(installDate, day1Forecast.EffectiveStartDate);
+        Assert.Equal(1, day1Forecast.ValidTelemetryDays);
+        Assert.Equal(8.5, day1Forecast.ValidTelemetryHours, precision: 2);
+        // Active rate = 0.489 / 1 day, remaining 12 days => 0.489 + 0.489 * 12 = 6.3570 kWh (not ~0.8 kWh)
+        Assert.Equal(6.3570m, day1Forecast.ProjectedMonthKwh);
+
+        // Also when pre-install zero slices exist without explicit firstTelemetryDateInCycle
+        var slicesWithPreInstallZeros = Enumerable.Range(0, 19)
+            .Select(i => new DailyEnergySlice(cycleStart.AddDays(i), i == 18 ? 0.489m : 0m))
+            .ToList();
+        var sliceInferred = forecaster.ForecastCycleAndYear(
+            energySoFarKwh: 0.489m,
+            cycleStartDate: cycleStart,
+            cycleEndDate: cycleEnd,
+            asOfDate: installDate,
+            schedule: tariff,
+            recentDailySlices: slicesWithPreInstallZeros);
+
+        Assert.False(sliceInferred.HasSufficientData);
+        Assert.Equal(installDate, sliceInferred.EffectiveStartDate);
+        Assert.Equal(6.3570m, sliceInferred.ProjectedMonthKwh);
+
+        // After 3 active days (30h), HasSufficientData becomes true
+        var day3Forecast = forecaster.ForecastCycleAndYear(
+            energySoFarKwh: 3.0m,
+            cycleStartDate: cycleStart,
+            cycleEndDate: cycleEnd,
+            asOfDate: new DateOnly(2026, 12, 21),
+            schedule: tariff,
+            firstTelemetryDateInCycle: installDate,
+            validTelemetryHours: 30.0,
+            validTelemetryDays: 3);
+
+        Assert.True(day3Forecast.HasSufficientData);
+        Assert.Equal(13.0m, day3Forecast.ProjectedMonthKwh);
+    }
+
+    [Fact]
+    public async Task TariffHtmlParser_EvnSpcJsBlockAndBoundedTier1_ParsesDecision2892WithFailClosedValidation()
+    {
+        const string evnSpcHtml = """
+            <html>
+            <head><title>Thông tin giá điện - EVNSPC</title></head>
+            <body>
+              <div>Quyết định 2892/QĐ-BCT áp dụng từ ngày 01/11/2026 (Thuế GTGT 8%)</div>
+              <script>
+                var tariffGroups = [
+                  {
+                    oldGroup: "Giá bán lẻ điện sinh hoạt",
+                    newGroup: "Giá bán lẻ điện cho sinh hoạt",
+                    rows: [
+                      { oldDesc: "Bậc 1: Cho kWh từ 0 - 50", oldPrice: "1.893", newDesc: "Bậc 1: Cho kWh đến 100", newPrice: "1.901" },
+                      { oldDesc: "Bậc 2: Cho kWh từ 51 - 100", oldPrice: "1.956", newDesc: "Bậc 2: Cho kWh từ 101 - 200", newPrice: "2.289" },
+                      { oldDesc: "Bậc 3: Cho kWh từ 101 - 200", oldPrice: "2.271", newDesc: "Bậc 3: Cho kWh từ 201 - 400", newPrice: "2.894" },
+                      { oldDesc: "Bậc 4: Cho kWh từ 201 - 300", oldPrice: "2.860", newDesc: "Bậc 4: Cho kWh từ 401 - 700", newPrice: "3.456" },
+                      { oldDesc: "Bậc 5: Cho kWh từ 301 - 400", oldPrice: "3.197", newDesc: "Bậc 5: Cho kWh từ 701 trở lên", newPrice: "3.844" }
+                    ]
+                  }
+                ];
+              </script>
+            </body>
+            </html>
+            """;
+
+        var fetchedUtc = new DateTimeOffset(2026, 12, 19, 12, 0, 0, TimeSpan.Zero);
+        var parsed = TariffHtmlParser.TryParseOfficialHtml(evnSpcHtml, EvnReferenceSeeds.OfficialTariffUrls[2], fetchedUtc);
+        Assert.NotNull(parsed);
+        Assert.True(parsed!.VerifiedFromOfficialWeb);
+        Assert.Equal(TariffSourceKind.OfficialWebVerified, parsed.SourceKind);
+        Assert.Equal(0.08m, parsed.VatRate);
+        Assert.Equal(new DateTimeOffset(2026, 10, 31, 17, 0, 0, TimeSpan.Zero), parsed.EffectiveFromUtc);
+        Assert.Equal(5, parsed.Tiers.Count);
+        Assert.Equal(0m, parsed.Tiers[0].FromKwhInclusive);
+        Assert.Equal(100m, parsed.Tiers[0].ToKwhExclusive);
+        Assert.Equal(1901m, parsed.Tiers[0].UnitPriceExVatVnd);
+        Assert.Equal(3844m, parsed.Tiers[4].UnitPriceExVatVnd);
+        Assert.Contains("2892/QĐ-BCT", parsed.DecisionTitle);
+
+        // Verify EvnTariffUpdater skips image-only urls[0..1] and verifies urls[2]
+        using var http = new HttpClient(new MockHttpHandler(req =>
+        {
+            var url = req.RequestUri!.ToString();
+            if (url.Contains("cskh.evnspc.vn", StringComparison.OrdinalIgnoreCase))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(evnSpcHtml, Encoding.UTF8, "text/html")
+                };
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("<html><body><img src='bieu-gia.png'/></body></html>", Encoding.UTF8, "text/html")
+            };
+        }));
+
+        using var updater = new EvnTariffUpdater(
+            new TariffUpdaterOptions
+            {
+                OfficialUrls = EvnReferenceSeeds.OfficialTariffUrls.Take(3).ToArray(),
+                MaxRetriesPerSource = 0,
+                InitialBackoff = TimeSpan.Zero,
+                CacheFilePath = Path.Combine(_tempDir, "evnspc_cache.json")
+            },
+            httpClient: http);
+
+        var outcome = await updater.CheckForUpdatesAsync(force: true);
+        Assert.Equal(TariffUpdateStatus.Updated, outcome.Status);
+        Assert.True(updater.ActiveSchedule.VerifiedFromOfficialWeb);
+        Assert.Equal(EvnReferenceSeeds.OfficialTariffUrls[2], updater.ActiveSchedule.SourceUrl);
+    }
+
+    [Fact]
+    public void TariffHtmlParser_EvnSpcTwoBlockRetailAndWholesale_SelectsRetailRatesFirstMatchWins()
+    {
+        const string evnSpcMultiBlockHtml = """
+            <html>
+            <head><title>Thông tin giá điện - EVNSPC</title></head>
+            <body>
+              <div>Quyết định 2892/QĐ-BCT áp dụng từ ngày 01/11/2026 (Thuế GTGT 8%)</div>
+              <script>
+                var tariffGroups = [
+                  {
+                    oldGroup: "Giá bán lẻ điện sinh hoạt",
+                    newGroup: "Giá bán lẻ điện cho sinh hoạt",
+                    rows: [
+                      { oldDesc: "Bậc 1: Cho kWh từ 0 - 50", oldPrice: 1893, newDesc: "Bậc 1: Cho kWh đến 100", newPrice: 1901 },
+                      { oldDesc: "Bậc 2: Cho kWh từ 51 - 100", oldPrice: 1956, newDesc: "Bậc 2: Cho kWh từ 101 - 200", newPrice: 2289 },
+                      { oldDesc: "Bậc 3: Cho kWh từ 101 - 200", oldPrice: 2271, newDesc: "Bậc 3: Cho kWh từ 201 - 400", newPrice: 2894 },
+                      { oldDesc: "Bậc 4: Cho kWh từ 201 - 300", oldPrice: 2860, newDesc: "Bậc 4: Cho kWh từ 401 - 700", newPrice: 3456 },
+                      { oldDesc: "Bậc 5: Cho kWh từ 301 - 400", oldPrice: 3197, newDesc: "Bậc 5: Cho kWh từ 701 trở lên", newPrice: 3844 }
+                    ]
+                  },
+                  {
+                    oldGroup: "Giá bán lẻ điện sinh hoạt dùng công tơ thẻ trả trước",
+                    newGroup: "Giá bán lẻ điện sinh hoạt dùng công tơ thẻ trả trước",
+                    rows: [
+                      { oldDesc: "Bậc 1: Cho kWh đến 100", oldPrice: 2500, newDesc: "Bậc 1: Cho kWh đến 100", newPrice: 2500 },
+                      { oldDesc: "Bậc 2: Cho kWh từ 101 - 200", oldPrice: 2600, newDesc: "Bậc 2: Cho kWh từ 101 - 200", newPrice: 2600 },
+                      { oldDesc: "Bậc 3: Cho kWh từ 201 - 400", oldPrice: 2700, newDesc: "Bậc 3: Cho kWh từ 201 - 400", newPrice: 2700 },
+                      { oldDesc: "Bậc 4: Cho kWh từ 401 - 700", oldPrice: 2800, newDesc: "Bậc 4: Cho kWh từ 401 - 700", newPrice: 2800 },
+                      { oldDesc: "Bậc 5: Cho kWh từ 701 trở lên", oldPrice: 2900, newDesc: "Bậc 5: Cho kWh từ 701 trở lên", newPrice: 2900 }
+                    ]
+                  },
+                  {
+                    oldGroup: "Giá bán buôn điện sinh hoạt",
+                    newGroup: "Giá bán điện cho mục đích sinh hoạt",
+                    rows: [
+                      { oldDesc: "Bậc 1: Cho kWh từ 0 - 50", oldPrice: 1500, newDesc: "Bậc 1: Cho kWh đến 100", newPrice: 1582 },
+                      { oldDesc: "Bậc 2: Cho kWh từ 51 - 100", oldPrice: 1700, newDesc: "Bậc 2: Cho kWh từ 101 - 200", newPrice: 1795 },
+                      { oldDesc: "Bậc 3: Cho kWh từ 101 - 200", oldPrice: 2100, newDesc: "Bậc 3: Cho kWh từ 201 - 400", newPrice: 2236 },
+                      { oldDesc: "Bậc 4: Cho kWh từ 201 - 300", oldPrice: 2600, newDesc: "Bậc 4: Cho kWh từ 401 - 700", newPrice: 2754 },
+                      { oldDesc: "Bậc 5: Cho kWh từ 301 - 400", oldPrice: 3000, newDesc: "Bậc 5: Cho kWh từ 701 trở lên", newPrice: 3142 }
+                    ]
+                  }
+                ];
+              </script>
+              <section>
+                <h2>Giá bán điện cho mục đích sinh hoạt (bán buôn nông thôn)</h2>
+                <table>
+                  <tr><td>Bậc 1: Cho kWh đến 100</td><td>1.582</td></tr>
+                  <tr><td>Bậc 2: Cho kWh từ 101 - 200</td><td>1.795</td></tr>
+                  <tr><td>Bậc 3: Cho kWh từ 201 - 400</td><td>2.236</td></tr>
+                  <tr><td>Bậc 4: Cho kWh từ 401 - 700</td><td>2.754</td></tr>
+                  <tr><td>Bậc 5: Cho kWh từ 701 trở lên</td><td>3.142</td></tr>
+                </table>
+              </section>
+            </body>
+            </html>
+            """;
+
+        var fetchedUtc = new DateTimeOffset(2026, 12, 19, 12, 0, 0, TimeSpan.Zero);
+        var parsed = TariffHtmlParser.TryParseOfficialHtml(evnSpcMultiBlockHtml, EvnReferenceSeeds.OfficialTariffUrls[2], fetchedUtc);
+        Assert.NotNull(parsed);
+        Assert.True(parsed!.VerifiedFromOfficialWeb);
+        Assert.Equal(TariffSourceKind.OfficialWebVerified, parsed.SourceKind);
+        Assert.Equal(new[] { 1901m, 2289m, 2894m, 3456m, 3844m }, parsed.Tiers.Select(t => t.UnitPriceExVatVnd).ToArray());
+
+        // Plain-HTML fallback (no JS block) with retail table followed by secondary wholesale table:
+        // first-match-wins (TryAdd) must keep retail rates instead of overwriting with wholesale.
+        const string plainHtmlTwoTables = """
+            <html><body>
+              <h1>Quyết định 2892/QĐ-BCT áp dụng từ 01/11/2026 (VAT 8%)</h1>
+              <h2>Giá bán lẻ điện sinh hoạt</h2>
+              <table>
+                <tr><td>Bậc 1: Cho kWh từ 0 - 100</td><td>1.901</td></tr>
+                <tr><td>Bậc 2: Cho kWh từ 101 - 200</td><td>2.289</td></tr>
+                <tr><td>Bậc 3: Cho kWh từ 201 - 400</td><td>2.894</td></tr>
+                <tr><td>Bậc 4: Cho kWh từ 401 - 700</td><td>3.456</td></tr>
+                <tr><td>Bậc 5: Cho kWh từ 701 trở lên</td><td>3.844</td></tr>
+              </table>
+              <h2>Giá bán buôn điện sinh hoạt</h2>
+              <table>
+                <tr><td>Bậc 1: Cho kWh từ 0 - 100</td><td>1.582</td></tr>
+                <tr><td>Bậc 2: Cho kWh từ 101 - 200</td><td>1.795</td></tr>
+                <tr><td>Bậc 3: Cho kWh từ 201 - 400</td><td>2.236</td></tr>
+                <tr><td>Bậc 4: Cho kWh từ 401 - 700</td><td>2.754</td></tr>
+                <tr><td>Bậc 5: Cho kWh từ 701 trở lên</td><td>3.142</td></tr>
+              </table>
+            </body></html>
+            """;
+
+        var parsedPlain = TariffHtmlParser.TryParseOfficialHtml(plainHtmlTwoTables, "https://www.evn.com.vn/test", fetchedUtc);
+        Assert.NotNull(parsedPlain);
+        Assert.Equal(new[] { 1901m, 2289m, 2894m, 3456m, 3844m }, parsedPlain!.Tiers.Select(t => t.UnitPriceExVatVnd).ToArray());
+
+        // Wholesale/prepaid JS blocks placed BEFORE retail block: group filter still selects retail.
+        const string wholesaleBeforeRetailJs = """
+            <html><body>
+              <div>Quyết định 2892/QĐ-BCT áp dụng từ ngày 01/11/2026 (Thuế GTGT 8%)</div>
+              <script>
+                var tariffGroups = [
+                  {
+                    oldGroup: "Giá bán buôn điện sinh hoạt",
+                    newGroup: "Giá bán điện cho mục đích sinh hoạt",
+                    rows: [
+                      { newDesc: "Bậc 1: Cho kWh đến 100", newPrice: 1582 },
+                      { newDesc: "Bậc 2: Cho kWh từ 101 - 200", newPrice: 1795 },
+                      { newDesc: "Bậc 3: Cho kWh từ 201 - 400", newPrice: 2236 },
+                      { newDesc: "Bậc 4: Cho kWh từ 401 - 700", newPrice: 2754 },
+                      { newDesc: "Bậc 5: Cho kWh từ 701 trở lên", newPrice: 3142 }
+                    ]
+                  },
+                  {
+                    oldGroup: "Giá bán lẻ điện sinh hoạt",
+                    newGroup: "Giá bán lẻ điện cho sinh hoạt",
+                    rows: [
+                      { newDesc: "Bậc 1: Cho kWh đến 100", newPrice: 1901 },
+                      { newDesc: "Bậc 2: Cho kWh từ 101 - 200", newPrice: 2289 },
+                      { newDesc: "Bậc 3: Cho kWh từ 201 - 400", newPrice: 2894 },
+                      { newDesc: "Bậc 4: Cho kWh từ 401 - 700", newPrice: 3456 },
+                      { newDesc: "Bậc 5: Cho kWh từ 701 trở lên", newPrice: 3844 }
+                    ]
+                  }
+                ];
+              </script>
+            </body></html>
+            """;
+
+        var parsedReverse = TariffHtmlParser.TryParseOfficialHtml(wholesaleBeforeRetailJs, EvnReferenceSeeds.OfficialTariffUrls[2], fetchedUtc);
+        Assert.NotNull(parsedReverse);
+        Assert.Equal(new[] { 1901m, 2289m, 2894m, 3456m, 3844m }, parsedReverse!.Tiers.Select(t => t.UnitPriceExVatVnd).ToArray());
+    }
+
+    [Fact]
+    public void TariffHtmlParser_EdgeCases_EntityEncodedJs_WholesaleOnlyRejection_And5TierPreference()
+    {
+        var fetchedUtc = new DateTimeOffset(2026, 12, 19, 12, 0, 0, TimeSpan.Zero);
+
+        // 1) HTML-entity-encoded JS group names ("Gi&#225; b&#225;n l&#7867;...") must still select retail 5 tiers
+        const string entityEncodedJsHtml = """
+            <html><body>
+              <div>Quyết định 2892/QĐ-BCT áp dụng từ ngày 01/11/2026 (Thuế GTGT 8%)</div>
+              <script>
+                var tariffGroups = [
+                  {
+                    oldGroup: "Gi&#225; b&#225;n l&#7867; &#273;i&#7879;n sinh ho&#7841;t",
+                    newGroup: "Gi&#225; b&#225;n l&#7867; &#273;i&#7879;n cho sinh ho&#7841;t",
+                    rows: [
+                      { newDesc: "Bậc 1: Cho kWh đến 100", newPrice: 1901 },
+                      { newDesc: "Bậc 2: Cho kWh từ 101 - 200", newPrice: 2289 },
+                      { newDesc: "Bậc 3: Cho kWh từ 201 - 400", newPrice: 2894 },
+                      { newDesc: "Bậc 4: Cho kWh từ 401 - 700", newPrice: 3456 },
+                      { newDesc: "Bậc 5: Cho kWh từ 701 trở lên", newPrice: 3844 }
+                    ]
+                  },
+                  {
+                    oldGroup: "Giá bán buôn điện sinh hoạt",
+                    newGroup: "Giá bán điện cho mục đích sinh hoạt",
+                    rows: [
+                      { newDesc: "Bậc 1: Cho kWh đến 100", newPrice: 1582 },
+                      { newDesc: "Bậc 2: Cho kWh từ 101 - 200", newPrice: 1795 },
+                      { newDesc: "Bậc 3: Cho kWh từ 201 - 400", newPrice: 2236 },
+                      { newDesc: "Bậc 4: Cho kWh từ 401 - 700", newPrice: 2754 },
+                      { newDesc: "Bậc 5: Cho kWh từ 701 trở lên", newPrice: 3142 }
+                    ]
+                  }
+                ];
+              </script>
+            </body></html>
+            """;
+
+        var parsedEntity = TariffHtmlParser.TryParseOfficialHtml(entityEncodedJsHtml, EvnReferenceSeeds.OfficialTariffUrls[2], fetchedUtc);
+        Assert.NotNull(parsedEntity);
+        Assert.Equal(new[] { 1901m, 2289m, 2894m, 3456m, 3844m }, parsedEntity!.Tiers.Select(t => t.UnitPriceExVatVnd).ToArray());
+
+        // 2) Wholesale-only plain-HTML table (no "bán lẻ") must be rejected (null)
+        const string wholesaleOnlyPlainHtml = """
+            <html><body>
+              <h1>Quyết định 2892/QĐ-BCT áp dụng từ 01/11/2026 (VAT 8%)</h1>
+              <h2>Giá bán điện cho mục đích sinh hoạt</h2>
+              <table>
+                <tr><td>Bậc 1: Cho kWh từ 0 - 100</td><td>1.582</td></tr>
+                <tr><td>Bậc 2: Cho kWh từ 101 - 200</td><td>1.795</td></tr>
+                <tr><td>Bậc 3: Cho kWh từ 201 - 400</td><td>2.236</td></tr>
+                <tr><td>Bậc 4: Cho kWh từ 401 - 700</td><td>2.754</td></tr>
+                <tr><td>Bậc 5: Cho kWh từ 701 trở lên</td><td>3.142</td></tr>
+              </table>
+            </body></html>
+            """;
+
+        Assert.Null(TariffHtmlParser.TryParseOfficialHtml(wholesaleOnlyPlainHtml, "https://www.evn.com.vn/wholesale", fetchedUtc));
+
+        // 3) Plain-HTML wholesale section BEFORE retail section must prioritize the retail section
+        const string wholesaleBeforeRetailPlainHtml = """
+            <html><body>
+              <h1>Quyết định 2892/QĐ-BCT áp dụng từ 01/11/2026 (VAT 8%)</h1>
+              <h2>Giá bán buôn điện sinh hoạt</h2>
+              <table>
+                <tr><td>Bậc 1: Cho kWh từ 0 - 100</td><td>1.582</td></tr>
+                <tr><td>Bậc 2: Cho kWh từ 101 - 200</td><td>1.795</td></tr>
+                <tr><td>Bậc 3: Cho kWh từ 201 - 400</td><td>2.236</td></tr>
+                <tr><td>Bậc 4: Cho kWh từ 401 - 700</td><td>2.754</td></tr>
+                <tr><td>Bậc 5: Cho kWh từ 701 trở lên</td><td>3.142</td></tr>
+              </table>
+              <h2>Giá bán lẻ điện cho sinh hoạt</h2>
+              <table>
+                <tr><td>Bậc 1: Cho kWh từ 0 - 100</td><td>1.901</td></tr>
+                <tr><td>Bậc 2: Cho kWh từ 101 - 200</td><td>2.289</td></tr>
+                <tr><td>Bậc 3: Cho kWh từ 201 - 400</td><td>2.894</td></tr>
+                <tr><td>Bậc 4: Cho kWh từ 401 - 700</td><td>3.456</td></tr>
+                <tr><td>Bậc 5: Cho kWh từ 701 trở lên</td><td>3.844</td></tr>
+              </table>
+            </body></html>
+            """;
+
+        var parsedPlainPrioritized = TariffHtmlParser.TryParseOfficialHtml(wholesaleBeforeRetailPlainHtml, "https://www.evn.com.vn/test", fetchedUtc);
+        Assert.NotNull(parsedPlainPrioritized);
+        Assert.Equal(new[] { 1901m, 2289m, 2894m, 3456m, 3844m }, parsedPlainPrioritized!.Tiers.Select(t => t.UnitPriceExVatVnd).ToArray());
+
+        // 4) 6-tier legacy retail JS block before 5-tier current retail JS block must prefer the 5-tier block
+        const string legacy6TierBefore5TierJs = """
+            <html><body>
+              <div>Quyết định 2892/QĐ-BCT áp dụng từ ngày 01/11/2026 (Thuế GTGT 8%)</div>
+              <script>
+                var tariffGroups = [
+                  {
+                    oldGroup: "Giá bán lẻ điện sinh hoạt (cũ 6 bậc)",
+                    newGroup: "Giá bán lẻ điện sinh hoạt (cũ 6 bậc)",
+                    rows: [
+                      { newDesc: "Bậc 1: Cho kWh từ 0 - 50", newPrice: 1893 },
+                      { newDesc: "Bậc 2: Cho kWh từ 51 - 100", newPrice: 1956 },
+                      { newDesc: "Bậc 3: Cho kWh từ 101 - 200", newPrice: 2271 },
+                      { newDesc: "Bậc 4: Cho kWh từ 201 - 300", newPrice: 2860 },
+                      { newDesc: "Bậc 5: Cho kWh từ 301 - 400", newPrice: 3197 },
+                      { newDesc: "Bậc 6: Cho kWh từ 401 trở lên", newPrice: 3302 }
+                    ]
+                  },
+                  {
+                    oldGroup: "Giá bán lẻ điện sinh hoạt",
+                    newGroup: "Giá bán lẻ điện cho sinh hoạt",
+                    rows: [
+                      { newDesc: "Bậc 1: Cho kWh đến 100", newPrice: 1901 },
+                      { newDesc: "Bậc 2: Cho kWh từ 101 - 200", newPrice: 2289 },
+                      { newDesc: "Bậc 3: Cho kWh từ 201 - 400", newPrice: 2894 },
+                      { newDesc: "Bậc 4: Cho kWh từ 401 - 700", newPrice: 3456 },
+                      { newDesc: "Bậc 5: Cho kWh từ 701 trở lên", newPrice: 3844 }
+                    ]
+                  }
+                ];
+              </script>
+            </body></html>
+            """;
+
+        var parsed5TierPreferred = TariffHtmlParser.TryParseOfficialHtml(legacy6TierBefore5TierJs, EvnReferenceSeeds.OfficialTariffUrls[2], fetchedUtc);
+        Assert.NotNull(parsed5TierPreferred);
+        Assert.Equal(5, parsed5TierPreferred!.Tiers.Count);
+        Assert.Equal(new[] { 1901m, 2289m, 2894m, 3456m, 3844m }, parsed5TierPreferred.Tiers.Select(t => t.UnitPriceExVatVnd).ToArray());
+    }
+
+    [Fact]
+    public async Task SchemaMigration_V1ToV2_PreservesHistoryAndMigratesOnlyUnconfiguredDefaultPsu()
+    {
+        // Case 1: Unconfigured V1 550W Bronze PSU + historical telemetry -> migrated to 450W Uncertified, telemetry preserved
+        var v1DbPath = Path.Combine(_tempDir, "v1_unconfigured.db");
+        await using (var v1Db = new SqliteTelemetryDatabase(v1DbPath))
+        {
+            await v1Db.InitializeAsync();
+            var t0 = new DateTimeOffset(2026, 12, 18, 10, 0, 0, TimeSpan.Zero);
+            await v1Db.InsertSampleBatchAsync([MakeDbRow(t0, 150.0, 0.015, 35m)]);
+
+            // Downgrade schema_migrations to v1 & write V1 default 550W Bronze settings
+            await using var conn = new SqliteConnection($"Data Source={v1DbPath};Pooling=False");
+            await conn.OpenAsync();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                DELETE FROM schema_migrations WHERE version >= 2;
+                INSERT OR REPLACE INTO settings_kv (key, value_json, updated_utc)
+                VALUES ('app_settings', @json, @utc);
+                """;
+            var v1SettingsJson = JsonSerializer.Serialize(new AppSettings
+            {
+                PowerModel = new PowerModelConfig
+                {
+                    Psu = new PsuConfig
+                    {
+                        ModelName = "Generic 550W 80 PLUS Bronze (Uncalibrated Default)",
+                        RatedWatts = 550.0,
+                        EfficiencyTier = PsuEfficiencyTier.Bronze80Plus,
+                        IsUserConfigured = false
+                    }
+                }
+            }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+            cmd.Parameters.AddWithValue("@json", v1SettingsJson);
+            cmd.Parameters.AddWithValue("@utc", t0.ToString("O"));
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        SqliteConnection.ClearAllPools();
+        await using (var migratedDb = new SqliteTelemetryDatabase(v1DbPath))
+        {
+            await migratedDb.InitializeAsync();
+            var settings = await migratedDb.LoadSettingsAsync();
+            Assert.False(settings.PowerModel.Psu.IsUserConfigured);
+            Assert.Equal(450.0, settings.PowerModel.Psu.RatedWatts, precision: 2);
+            Assert.Equal(PsuEfficiencyTier.Uncertified, settings.PowerModel.Psu.EfficiencyTier);
+            Assert.True(settings.FirstRunCompleted);
+
+            var summary = await migratedDb.GetSummaryAsync(
+                new DateTimeOffset(2026, 12, 18, 0, 0, 0, TimeSpan.Zero),
+                new DateTimeOffset(2026, 12, 19, 0, 0, 0, TimeSpan.Zero));
+            Assert.Equal(0.015, summary.TotalEnergyKwh, precision: 6);
+            Assert.Equal(35m, summary.TotalCostVnd);
+        }
+
+        // Case 2: User-configured 650W Gold PSU -> preserved untouched across v1->v2 migration
+        var v1ConfiguredDbPath = Path.Combine(_tempDir, "v1_configured.db");
+        await using (var conn = new SqliteConnection($"Data Source={v1ConfiguredDbPath};Pooling=False"))
+        {
+            await using (var initDb = new SqliteTelemetryDatabase(v1ConfiguredDbPath))
+            {
+                await initDb.InitializeAsync();
+            }
+            SqliteConnection.ClearAllPools();
+            await conn.OpenAsync();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                DELETE FROM schema_migrations WHERE version >= 2;
+                INSERT OR REPLACE INTO settings_kv (key, value_json, updated_utc)
+                VALUES ('app_settings', @json, @utc);
+                """;
+            var configuredJson = JsonSerializer.Serialize(new AppSettings
+            {
+                PowerModel = new PowerModelConfig
+                {
+                    Psu = new PsuConfig
+                    {
+                        ModelName = "Seasonic 650W Gold",
+                        RatedWatts = 650.0,
+                        EfficiencyTier = PsuEfficiencyTier.Gold80Plus,
+                        IsUserConfigured = true
+                    }
+                }
+            }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+            cmd.Parameters.AddWithValue("@json", configuredJson);
+            cmd.Parameters.AddWithValue("@utc", DateTimeOffset.UtcNow.ToString("O"));
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        SqliteConnection.ClearAllPools();
+        await using (var db2 = new SqliteTelemetryDatabase(v1ConfiguredDbPath))
+        {
+            await db2.InitializeAsync();
+            var settings2 = await db2.LoadSettingsAsync();
+            Assert.True(settings2.PowerModel.Psu.IsUserConfigured);
+            Assert.Equal(650.0, settings2.PowerModel.Psu.RatedWatts, precision: 2);
+            Assert.Equal(PsuEfficiencyTier.Gold80Plus, settings2.PowerModel.Psu.EfficiencyTier);
+        }
+    }
+
+    [Fact]
+    public async Task IncrementalRollupWatermark_ConservesEnergyAndCostWithoutDoubleCounting()
+    {
+        var dbPath = Path.Combine(_tempDir, "incremental_wm.db");
+        await using var db = new SqliteTelemetryDatabase(dbPath);
+        await db.InitializeAsync();
+
+        var now = new DateTimeOffset(2026, 12, 19, 10, 0, 30, TimeSpan.Zero);
+        var m1 = now.AddMinutes(-10);
+        var m2 = now.AddMinutes(-5);
+        var liveTail = now.AddSeconds(-5); // inside current incomplete minute
+
+        await db.InsertSampleBatchAsync([
+            MakeDbRow(m1, 120.0, 0.010, 25m),
+            MakeDbRow(m2, 180.0, 0.020, 50m)
+        ]);
+
+        await db.MaterializeIncrementalRollupsAsync(now);
+
+        // Insert live tail row after watermark has advanced past m1 and m2
+        await db.InsertSampleBatchAsync([MakeDbRow(liveTail, 200.0, 0.005, 12m)]);
+
+        // Calling RunRetentionAndRollupAsync again must never double-count materialized m1/m2
+        await db.RunRetentionAndRollupAsync(now, new AppSettings());
+
+        var summary = await db.GetSummaryAsync(now.AddHours(-1), now.AddMinutes(5));
+        Assert.Equal(0.035, summary.TotalEnergyKwh, precision: 6);
+        Assert.Equal(87m, summary.TotalCostVnd);
+
+        var slices = await db.GetDailyEnergySlicesAsync(new DateOnly(2026, 12, 19), new DateOnly(2026, 12, 19));
+        var slice = Assert.Single(slices);
+        Assert.Equal(0.035m, slice.PcEnergyKwh);
+
+        var minuteTimeline = await db.GetTimelineAsync(new TimelineQuery(now.AddHours(-1), now.AddMinutes(5), TimelineResolution.Minute));
+        Assert.Equal(3, minuteTimeline.Buckets.Count);
+        Assert.Equal(0.035, minuteTimeline.TotalEnergyKwh, precision: 6);
+
+        var coverage = await db.GetTelemetryCoverageAsync(now.AddHours(-1), now.AddMinutes(5));
+        Assert.NotNull(coverage);
+        Assert.Equal(1, coverage!.ValidActiveDays);
+        Assert.Equal(new DateOnly(2026, 12, 19), coverage.FirstTelemetryDateInCycle);
+        Assert.True(coverage.ValidActiveHours > 0.0);
+    }
+
+    [Fact]
+    public async Task GetTopAppsAsync_SubDayAndVietnamLocalDay_NeverLeaksEarlierUtcHoursAfterMaterialization()
+    {
+        var dbPath = Path.Combine(_tempDir, "top_apps_boundary.db");
+        await using var db = new SqliteTelemetryDatabase(dbPath);
+        await db.InitializeAsync();
+
+        await db.InsertAppSamplesAsync(
+        [
+            new AppEnergySample(new DateTimeOffset(2026, 12, 19, 1, 0, 0, TimeSpan.Zero), "earlyapp.exe", 101, 10, 0, 0, 200, 20, 10.0),
+            new AppEnergySample(new DateTimeOffset(2026, 12, 19, 10, 30, 0, TimeSpan.Zero), "targetapp.exe", 102, 20, 5, 0, 300, 35, 4.0),
+            new AppEnergySample(new DateTimeOffset(2026, 12, 19, 17, 30, 0, TimeSpan.Zero), "nextdayvn.exe", 103, 15, 0, 0, 250, 25, 8.0)
+        ]);
+
+        // Materialize app_rollups_day without purging raw rows
+        await db.MaterializeIncrementalRollupsAsync(new DateTimeOffset(2026, 12, 19, 18, 0, 0, TimeSpan.Zero));
+
+        // 1) 1h sub-day query must return ONLY targetapp.exe (never earlyapp.exe from earlier that UTC day)
+        var oneHour = await db.GetTopAppsAsync(
+            new DateTimeOffset(2026, 12, 19, 10, 0, 0, TimeSpan.Zero),
+            new DateTimeOffset(2026, 12, 19, 11, 0, 0, TimeSpan.Zero));
+        var onlyTarget = Assert.Single(oneHour);
+        Assert.Equal("targetapp.exe", onlyTarget.ProcessName);
+        Assert.Equal(4.0, onlyTarget.EnergyWh, precision: 6);
+
+        // 2) Vietnam +07:00 local day (Dec 19 00:00..23:59:59 +07:00 == Dec 18 17:00Z .. Dec 19 16:59:59.999Z)
+        var vnDayFrom = new DateTimeOffset(2026, 12, 18, 17, 0, 0, TimeSpan.Zero);
+        var vnDayTo = new DateTimeOffset(2026, 12, 19, 16, 59, 59, 999, TimeSpan.Zero);
+        var vnDayApps = await db.GetTopAppsAsync(vnDayFrom, vnDayTo);
+        Assert.Equal(2, vnDayApps.Count);
+        Assert.DoesNotContain(vnDayApps, a => a.ProcessName == "nextdayvn.exe");
+        Assert.Equal(14.0, vnDayApps.Sum(a => a.EnergyWh), precision: 6);
+    }
+
+    [Fact]
+    public async Task GetTimelineAsync_DayResolutionWithVietnamOffset_PreservesEarlyMorningLocalBucketsAndBounds()
+    {
+        var dbPath = Path.Combine(_tempDir, "timeline_vn_day.db");
+        await using var db = new SqliteTelemetryDatabase(dbPath);
+        await db.InitializeAsync();
+
+        // 01:00 +07:00 (Dec 18 18:00Z) and 16:00 +07:00 (Dec 19 09:00Z) materialized;
+        // 22:00:05 +07:00 (Dec 19 15:00:05Z) remains in raw tail above watermark.
+        await db.InsertSampleBatchAsync(
+        [
+            MakeDbRow(new DateTimeOffset(2026, 12, 18, 18, 0, 0, TimeSpan.Zero), 120.0, 0.050, 100m),
+            MakeDbRow(new DateTimeOffset(2026, 12, 19, 9, 0, 0, TimeSpan.Zero), 180.0, 0.080, 200m)
+        ]);
+        await db.MaterializeIncrementalRollupsAsync(new DateTimeOffset(2026, 12, 19, 15, 0, 0, TimeSpan.Zero));
+        await db.InsertSampleBatchAsync(
+        [
+            MakeDbRow(new DateTimeOffset(2026, 12, 19, 15, 0, 5, TimeSpan.Zero), 150.0, 0.020, 50m)
+        ]);
+
+        var vnDayFrom = new DateTimeOffset(2026, 12, 18, 17, 0, 0, TimeSpan.Zero);
+        var vnDayTo = new DateTimeOffset(2026, 12, 19, 16, 59, 59, 999, TimeSpan.Zero);
+
+        var timeline = await db.GetTimelineAsync(new TimelineQuery(vnDayFrom, vnDayTo, TimelineResolution.Day));
+        var bucket = Assert.Single(timeline.Buckets);
+        Assert.True(bucket.BucketStartUtc >= vnDayFrom && bucket.BucketStartUtc <= vnDayTo);
+        Assert.Equal(vnDayFrom, bucket.BucketStartUtc);
+        Assert.Equal(0.150, timeline.TotalEnergyKwh, precision: 6);
+        Assert.Equal(350m, timeline.EstimatedCostVnd);
     }
 }

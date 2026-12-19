@@ -1,12 +1,16 @@
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using WattScope.Core.Constants;
+using WattScope.Core.Enums;
+using WattScope.Core.Models;
 
 namespace WattScope.Database;
 
 internal static class SchemaMigrations
 {
-    public const int LatestVersion = 1;
+    public const int LatestVersion = 2;
+    public const string RollupWatermarkKey = "rollup_watermark_utc_ms";
+    public const string AppRollupWatermarkKey = "app_rollup_watermark_utc_ms";
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -40,7 +44,152 @@ internal static class SchemaMigrations
             await ApplyV1Async(connection, cancellationToken).ConfigureAwait(false);
         }
 
+        if (currentVersion < 2)
+        {
+            await ApplyV2Async(connection, cancellationToken).ConfigureAwait(false);
+        }
+
         await EnsureDefaultTariffSeededAsync(connection, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task ApplyV2Async(SqliteConnection connection, CancellationToken cancellationToken)
+    {
+        await using var tx = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            // Non-destructive index for fast telemetry coverage & incremental rollup queries
+            await using (var idxCmd = connection.CreateCommand())
+            {
+                idxCmd.Transaction = tx;
+                idxCmd.CommandText = """
+                    CREATE INDEX IF NOT EXISTS ix_samples_raw_method_ts
+                    ON samples_raw(integration_method, timestamp_unix_ms);
+                    """;
+                await idxCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            // Initialize incremental rollup watermarks if not already present (preserving existing V1 rollups)
+            var nowIso = DateTimeOffset.UtcNow.ToString("O");
+            foreach (var key in new[] { RollupWatermarkKey, AppRollupWatermarkKey })
+            {
+                await using var wmCmd = connection.CreateCommand();
+                wmCmd.Transaction = tx;
+                wmCmd.CommandText = """
+                    INSERT OR IGNORE INTO settings_kv (key, value_json, updated_utc)
+                    VALUES (@k, '0', @utc);
+                    """;
+                wmCmd.Parameters.AddWithValue("@k", key);
+                wmCmd.Parameters.AddWithValue("@utc", nowIso);
+                await wmCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            // Non-destructive V1 -> V2 AppSettings migration:
+            // - Migrate unconfigured V1 default PSU (550W Bronze) -> Generic 450W Uncertified
+            // - Preserve IsUserConfigured == true PSUs untouched
+            // - Mark FirstRunCompleted = true if upgrading existing V1 install with history or saved settings
+            long rawCount = 0;
+            await using (var cntCmd = connection.CreateCommand())
+            {
+                cntCmd.Transaction = tx;
+                cntCmd.CommandText = "SELECT COUNT(*) FROM samples_raw;";
+                rawCount = Convert.ToInt64(await cntCmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false));
+            }
+
+            string? existingSettingsJson = null;
+            await using (var selSettings = connection.CreateCommand())
+            {
+                selSettings.Transaction = tx;
+                selSettings.CommandText = "SELECT value_json FROM settings_kv WHERE key = 'app_settings' LIMIT 1;";
+                var scalar = await selSettings.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+                if (scalar is string s && !string.IsNullOrWhiteSpace(s))
+                {
+                    existingSettingsJson = s;
+                }
+            }
+
+            if (existingSettingsJson is not null)
+            {
+                try
+                {
+                    var loaded = JsonSerializer.Deserialize<AppSettings>(existingSettingsJson, JsonOptions);
+                    if (loaded is not null)
+                    {
+                        var migrated = MigrateV1AppSettings(loaded, markFirstRunCompleted: true);
+                        await using var updCmd = connection.CreateCommand();
+                        updCmd.Transaction = tx;
+                        updCmd.CommandText = """
+                            UPDATE settings_kv
+                            SET value_json = @json, updated_utc = @utc
+                            WHERE key = 'app_settings';
+                            """;
+                        updCmd.Parameters.AddWithValue("@json", JsonSerializer.Serialize(migrated, JsonOptions));
+                        updCmd.Parameters.AddWithValue("@utc", nowIso);
+                        await updCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                    }
+                }
+                catch
+                {
+                    // Preserve raw JSON intact if custom/unexpected format
+                }
+            }
+            else if (rawCount > 0)
+            {
+                var migrated = new AppSettings { FirstRunCompleted = true };
+                await using var insSettings = connection.CreateCommand();
+                insSettings.Transaction = tx;
+                insSettings.CommandText = """
+                    INSERT OR IGNORE INTO settings_kv (key, value_json, updated_utc)
+                    VALUES ('app_settings', @json, @utc);
+                    """;
+                insSettings.Parameters.AddWithValue("@json", JsonSerializer.Serialize(migrated, JsonOptions));
+                insSettings.Parameters.AddWithValue("@utc", nowIso);
+                await insSettings.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            await using (var migCmd = connection.CreateCommand())
+            {
+                migCmd.Transaction = tx;
+                migCmd.CommandText = """
+                    INSERT INTO schema_migrations (version, applied_utc, description)
+                    VALUES (@ver, @utc, @desc);
+                    """;
+                migCmd.Parameters.AddWithValue("@ver", 2);
+                migCmd.Parameters.AddWithValue("@utc", nowIso);
+                migCmd.Parameters.AddWithValue("@desc", "WattScope V2 migration: Generic 450W unconfigured PSU migration, incremental rollup watermarks, coverage index");
+                await migCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    internal static AppSettings MigrateV1AppSettings(AppSettings settings, bool markFirstRunCompleted = false)
+    {
+        var psu = settings.PowerModel.Psu;
+        bool isV1DefaultPsu = !psu.IsUserConfigured &&
+                              Math.Abs(psu.RatedWatts - 550.0) < 0.1 &&
+                              psu.EfficiencyTier == PsuEfficiencyTier.Bronze80Plus;
+
+        var nextPowerModel = isV1DefaultPsu
+            ? settings.PowerModel with { Psu = new PsuConfig() }
+            : settings.PowerModel;
+
+        bool nextFirstRun = markFirstRunCompleted ? true : settings.FirstRunCompleted;
+        if (!isV1DefaultPsu && nextFirstRun == settings.FirstRunCompleted)
+        {
+            return settings;
+        }
+
+        return settings with
+        {
+            PowerModel = nextPowerModel,
+            FirstRunCompleted = nextFirstRun
+        };
     }
 
     private static async Task ApplyV1Async(SqliteConnection connection, CancellationToken cancellationToken)

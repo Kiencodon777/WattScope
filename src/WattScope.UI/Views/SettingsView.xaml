@@ -1,66 +1,388 @@
 <UserControl x:Class="WattScope.UI.Views.SettingsView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
-        <StackPanel Margin="0,0,6,16">
-            <TextBlock Text="{DynamicResource Nav.Settings}" Style="{StaticResource PageHeaderStyle}" />
-            <TextBlock Text="Theme, Language (vi-VN / en-US), Motion &amp; Fullscreen Game Detection, Sampling Policy, and SQLite Retention."
-                       Style="{StaticResource MutedBodyStyle}" Margin="0,3,0,12" />
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:conv="clr-namespace:WattScope.UI.Converters">
+    <UserControl.Resources>
+        <conv:BoolToVisibilityConverter x:Key="BoolVis" />
+        <conv:NullToVisibilityConverter x:Key="NullVis" />
+    </UserControl.Resources>
 
-            <Border Style="{StaticResource GlassCardStyle}" Margin="0,0,0,12">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="0,0,6,12">
+            <!-- Header + Save Bar -->
+            <DockPanel Margin="0,0,0,14">
                 <StackPanel>
-                    <TextBlock Text="Appearance, Language &amp; Sampling" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,8" />
-                    <UniformGrid Columns="3" Margin="0,0,0,10">
-                        <StackPanel Margin="0,0,8,0">
-                            <TextBlock Text="Theme" Style="{StaticResource KpiLabelStyle}" />
-                            <ComboBox ItemsSource="{Binding Themes}" SelectedItem="{Binding SelectedTheme}" Margin="0,3,0,0" />
-                        </StackPanel>
-                        <StackPanel Margin="4,0,4,0">
-                            <TextBlock Text="Language" Style="{StaticResource KpiLabelStyle}" />
-                            <ComboBox ItemsSource="{Binding Languages}" SelectedItem="{Binding SelectedLanguage}" Margin="0,3,0,0" />
-                        </StackPanel>
-                        <StackPanel Margin="8,0,0,0">
-                            <TextBlock Text="Sampling Profile" Style="{StaticResource KpiLabelStyle}" />
-                            <ComboBox ItemsSource="{Binding SamplingPolicies}" SelectedItem="{Binding SelectedSamplingPolicy}" Margin="0,3,0,0" />
-                        </StackPanel>
-                    </UniformGrid>
-
-                    <CheckBox Content="Enable Windows 11 DWM Mica Backdrop (Graceful fallback on Win10)" IsChecked="{Binding EnableWin11Mica}" Margin="0,3" />
-                    <CheckBox Content="Reduce Motion &amp; Glass Effects" IsChecked="{Binding ReduceMotion}" Margin="0,3" />
-                    <CheckBox Content="Automatically Reduce Effects During Fullscreen 3D / Games" IsChecked="{Binding ReduceMotionInFullscreenGame}" Margin="0,3" />
-                    <CheckBox Content="Minimize to System Tray on Window Close" IsChecked="{Binding MinimizeToTray}" Margin="0,3" />
-                    <CheckBox Content="Auto-Start Background Collector Preference" IsChecked="{Binding AutoStartService}" Margin="0,3" />
+                    <TextBlock Text="{DynamicResource Settings.Title}" Style="{StaticResource PageHeaderStyle}" />
+                    <TextBlock Text="{DynamicResource Settings.Subtitle}" Style="{StaticResource MutedBodyStyle}" Margin="0,3,0,0" />
                 </StackPanel>
-            </Border>
 
-            <Border Style="{StaticResource GlassCardStyle}" Margin="0,0,0,12">
-                <StackPanel>
-                    <TextBlock Text="SQLite Retention &amp; Rollup Policy (Days)" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,8" />
-                    <UniformGrid Columns="4">
-                        <StackPanel Margin="0,0,8,0">
-                            <TextBlock Text="Raw Samples (days)" Style="{StaticResource KpiLabelStyle}" />
-                            <TextBox Text="{Binding RawRetentionDays, UpdateSourceTrigger=PropertyChanged}" Margin="0,3,0,0" />
-                        </StackPanel>
-                        <StackPanel Margin="4,0,4,0">
-                            <TextBlock Text="Minute Rollups (days)" Style="{StaticResource KpiLabelStyle}" />
-                            <TextBox Text="{Binding MinuteRetentionDays, UpdateSourceTrigger=PropertyChanged}" Margin="0,3,0,0" />
-                        </StackPanel>
-                        <StackPanel Margin="4,0,4,0">
-                            <TextBlock Text="Hour Rollups (days)" Style="{StaticResource KpiLabelStyle}" />
-                            <TextBox Text="{Binding HourRetentionDays, UpdateSourceTrigger=PropertyChanged}" Margin="0,3,0,0" />
-                        </StackPanel>
-                        <StackPanel Margin="8,0,0,0">
-                            <TextBlock Text="App Samples (days)" Style="{StaticResource KpiLabelStyle}" />
-                            <TextBox Text="{Binding AppRetentionDays, UpdateSourceTrigger=PropertyChanged}" Margin="0,3,0,0" />
-                        </StackPanel>
-                    </UniformGrid>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding SaveStatus}" Foreground="{DynamicResource AccentEmeraldBrush}"
+                               FontSize="12.5" VerticalAlignment="Center" Margin="0,0,12,0" />
+                    <Button Content="{DynamicResource Common.Save}" Style="{StaticResource AccentButtonStyle}"
+                            Click="OnSaveClicked" />
                 </StackPanel>
-            </Border>
-
-            <DockPanel>
-                <TextBlock Text="{Binding SaveStatus}" Foreground="{DynamicResource AccentEmeraldBrush}" VerticalAlignment="Center" FontWeight="SemiBold" />
-                <Button DockPanel.Dock="Right" Content="{DynamicResource Common.Save}" Style="{StaticResource AccentButtonStyle}" Command="{Binding SaveSettingsCommand}" HorizontalAlignment="Right" />
             </DockPanel>
+
+            <!-- SECTION 1 & 2: General + Appearance -->
+            <Grid Margin="0,0,0,14">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="12" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <!-- 1. Chung -->
+                <Border Grid.Column="0" Style="{StaticResource GlassCardStyle}">
+                    <StackPanel>
+                        <TextBlock Text="{DynamicResource Settings.SectionGeneral}" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,12" />
+
+                        <TextBlock Text="{DynamicResource Settings.LanguageLabel}" Style="{StaticResource KpiLabelStyle}" Margin="0,0,0,4" />
+                        <ComboBox ItemsSource="{Binding LanguageOptions}"
+                                  DisplayMemberPath="Label"
+                                  SelectedValuePath="Value"
+                                  SelectedValue="{Binding SelectedLanguage, Mode=TwoWay}"
+                                  Margin="0,0,0,10" />
+
+                        <CheckBox Content="{DynamicResource Settings.AdvancedModeCheck}" IsChecked="{Binding IsAdvancedMode}" Margin="0,0,0,8" />
+                        <CheckBox Content="{DynamicResource Settings.AutoStartCheck}" IsChecked="{Binding AutoStartService}" Margin="0,0,0,8" />
+                        <CheckBox Content="{DynamicResource Settings.MinimizeToTrayCheck}" IsChecked="{Binding MinimizeToTray}" Margin="0,0,0,8" />
+                        <CheckBox Content="{DynamicResource Settings.CloseUiFreesMemCheck}" IsChecked="{Binding CloseUiFreesMemory}" Margin="0,0,0,8" />
+                        <CheckBox Content="{DynamicResource Settings.ShowMiniMonitorCheck}" IsChecked="{Binding ShowMiniMonitor}" />
+
+                        <TextBlock Text="{Binding AutoStartNotice}" Style="{StaticResource CaptionStyle}"
+                                   Foreground="{DynamicResource WarningTextBrush}" Margin="0,6,0,0"
+                                   Visibility="{Binding AutoStartNotice, Converter={StaticResource NullVis}}" />
+
+                        <Separator Margin="0,12,0,10" />
+                        <TextBlock Text="{DynamicResource Settings.LifecycleTitle}" Style="{StaticResource KpiLabelStyle}" Margin="0,0,0,8" />
+                        <WrapPanel>
+                            <Button Content="{DynamicResource Tray.CloseUiKeepBg}" Style="{StaticResource GlassButtonStyle}"
+                                    Command="{Binding CloseUiKeepBackgroundCommand}" Margin="0,0,8,6" />
+                            <Button Content="{DynamicResource Tray.Exit}" Style="{StaticResource GlassButtonStyle}"
+                                    Command="{Binding ExitUiKeepBackgroundCommand}" Margin="0,0,8,6" />
+                            <Button Content="{DynamicResource Tray.StopService}" Style="{StaticResource DangerButtonStyle}"
+                                    Command="{Binding StopMonitoringAndExitCommand}" Margin="0,0,0,6" />
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- 2. Giao diện -->
+                <Border Grid.Column="2" Style="{StaticResource GlassCardStyle}">
+                    <StackPanel>
+                        <TextBlock Text="{DynamicResource Settings.SectionAppearance}" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,12" />
+
+                        <TextBlock Text="{DynamicResource Settings.ThemeLabel}" Style="{StaticResource KpiLabelStyle}" Margin="0,0,0,4" />
+                        <ComboBox ItemsSource="{Binding ThemeOptions}"
+                                  DisplayMemberPath="Label"
+                                  SelectedValuePath="Value"
+                                  SelectedValue="{Binding SelectedTheme, Mode=TwoWay}"
+                                  Margin="0,0,0,10" />
+
+                        <CheckBox Content="{DynamicResource Settings.MicaCheck}" IsChecked="{Binding EnableWin11Mica}" Margin="0,0,0,8" />
+                        <CheckBox Content="{DynamicResource Settings.ReduceMotionCheck}" IsChecked="{Binding ReduceMotion}" Margin="0,0,0,8" />
+                        <CheckBox Content="{DynamicResource Settings.GameReduceMotionCheck}" IsChecked="{Binding ReduceMotionInFullscreenGame}" />
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- SECTION 3 & 4: Measurement Method + PSU -->
+            <Grid Margin="0,0,0,14">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="12" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <!-- 3. Phương pháp đo -->
+                <Border Grid.Column="0" Style="{StaticResource GlassCardStyle}">
+                    <StackPanel>
+                        <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
+                            <TextBlock Text="{DynamicResource Settings.SectionMeasurement}" Style="{StaticResource SectionTitleStyle}" />
+                            <Border Style="{StaticResource QuickGuideBadgeStyle}" ToolTip="{DynamicResource QuickGuide.MeasurementMode}">
+                                <TextBlock Text="?" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource TextSecondaryBrush}"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                        </StackPanel>
+
+                        <ComboBox ItemsSource="{Binding OperatingModeOptions}"
+                                  DisplayMemberPath="Label"
+                                  SelectedValuePath="Value"
+                                  SelectedValue="{Binding SelectedOperatingMode, Mode=TwoWay}" />
+
+                        <Border Style="{StaticResource WarningBannerStyle}" Margin="0,10,0,0"
+                                Visibility="{Binding MeasurementModeWarning, Converter={StaticResource NullVis}}">
+                            <TextBlock Text="{Binding MeasurementModeWarning}" Foreground="{DynamicResource WarningTextBrush}" TextWrapping="Wrap" />
+                        </Border>
+                    </StackPanel>
+                </Border>
+
+                <!-- 4. Bộ nguồn (PSU) -->
+                <Border Grid.Column="2" Style="{StaticResource GlassCardStyle}">
+                    <StackPanel>
+                        <DockPanel Margin="0,0,0,10">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="{DynamicResource Settings.SectionPsu}" Style="{StaticResource SectionTitleStyle}" />
+                                <Border Style="{StaticResource QuickGuideBadgeStyle}" ToolTip="{DynamicResource QuickGuide.PsuEfficiency}">
+                                    <TextBlock Text="?" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource TextSecondaryBrush}"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                            </StackPanel>
+                            <Border DockPanel.Dock="Right" Background="{DynamicResource GlassElevatedBrush}"
+                                    BorderBrush="{DynamicResource GlassBorderBrush}" BorderThickness="1" CornerRadius="6" Padding="8,2">
+                                <TextBlock Text="{Binding PsuCalibrationBadgeText}" FontSize="11.5" Foreground="{DynamicResource WarningTextBrush}" />
+                            </Border>
+                        </DockPanel>
+
+                        <TextBlock Text="{DynamicResource Settings.PsuPresetLabel}" Style="{StaticResource KpiLabelStyle}" Margin="0,0,0,4" />
+                        <ComboBox ItemsSource="{Binding PsuPresetOptions}"
+                                  DisplayMemberPath="Label"
+                                  SelectedValuePath="Value"
+                                  SelectedValue="{Binding SelectedPsuPreset, Mode=TwoWay}"
+                                  Margin="0,0,0,10" />
+
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="10" />
+                                <ColumnDefinition Width="1.5*" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0">
+                                <TextBlock Text="{DynamicResource Settings.PsuWattsLabel}" Style="{StaticResource KpiLabelStyle}" Margin="0,0,0,4" />
+                                <TextBox Text="{Binding PsuRatedWatts, UpdateSourceTrigger=PropertyChanged}" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="2">
+                                <TextBlock Text="{DynamicResource Settings.PsuTierLabel}" Style="{StaticResource KpiLabelStyle}" Margin="0,0,0,4" />
+                                <ComboBox ItemsSource="{Binding PsuTierOptions}"
+                                          DisplayMemberPath="Label"
+                                          SelectedValuePath="Value"
+                                          SelectedValue="{Binding SelectedPsuTier, Mode=TwoWay}" />
+                            </StackPanel>
+                        </Grid>
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- SECTION 5: Smart Meter (Conditional Visibility) -->
+            <Border Style="{StaticResource GlassCardStyle}" Margin="0,0,0,14">
+                <StackPanel>
+                    <DockPanel Margin="0,0,0,10">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="{DynamicResource Settings.SectionSmartMeter}" Style="{StaticResource SectionTitleStyle}" />
+                            <Border Style="{StaticResource QuickGuideBadgeStyle}" ToolTip="{DynamicResource QuickGuide.SmartMeter}">
+                                <TextBlock Text="?" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource TextSecondaryBrush}"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                        </StackPanel>
+                        <CheckBox DockPanel.Dock="Right" Content="{DynamicResource Settings.SmartMeterEnableCheck}" IsChecked="{Binding SmartMeterEnabled}" />
+                    </DockPanel>
+
+                    <StackPanel Visibility="{Binding ShowSmartMeterFields, Converter={StaticResource BoolVis}}">
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="12" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+
+                            <StackPanel Grid.Column="0">
+                                <TextBlock Text="{DynamicResource Settings.SmartMeterTypeLabel}" Style="{StaticResource KpiLabelStyle}" Margin="0,0,0,4" />
+                                <ComboBox ItemsSource="{Binding SmartMeterProviderOptions}"
+                                          DisplayMemberPath="Label"
+                                          SelectedValuePath="Value"
+                                          SelectedValue="{Binding SelectedSmartMeterProvider, Mode=TwoWay}" />
+                            </StackPanel>
+
+                            <StackPanel Grid.Column="2">
+                                <TextBlock Text="{DynamicResource Settings.SmartMeterScopeLabel}" Style="{StaticResource KpiLabelStyle}" Margin="0,0,0,4" />
+                                <ComboBox ItemsSource="{Binding PlugScopeOptions}"
+                                          DisplayMemberPath="Label"
+                                          SelectedValuePath="Value"
+                                          SelectedValue="{Binding SelectedPlugScope, Mode=TwoWay}" />
+                            </StackPanel>
+                        </Grid>
+
+                        <Grid Margin="0,0,0,10" Visibility="{Binding ShowSmartMeterNetworkFields, Converter={StaticResource BoolVis}}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="2*" />
+                                <ColumnDefinition Width="12" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+
+                            <StackPanel Grid.Column="0">
+                                <TextBlock Text="{Binding SmartMeterEndpointLabel}" Style="{StaticResource KpiLabelStyle}" Margin="0,0,0,4" />
+                                <TextBox Text="{Binding SmartMeterEndpoint, UpdateSourceTrigger=PropertyChanged}" />
+                            </StackPanel>
+
+                            <StackPanel Grid.Column="2" Visibility="{Binding ShowSmartMeterPortField, Converter={StaticResource BoolVis}}">
+                                <TextBlock Text="{DynamicResource Settings.SmartMeterPortLabel}" Style="{StaticResource KpiLabelStyle}" Margin="0,0,0,4" />
+                                <TextBox Text="{Binding SmartMeterPort, UpdateSourceTrigger=PropertyChanged}" />
+                            </StackPanel>
+                        </Grid>
+
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="12" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="12" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+
+                            <StackPanel Grid.Column="0" Visibility="{Binding ShowSmartMeterTopicOrEntityField, Converter={StaticResource BoolVis}}">
+                                <TextBlock Text="{Binding SmartMeterTopicOrEntityLabel}" Style="{StaticResource KpiLabelStyle}" Margin="0,0,0,4" />
+                                <TextBox Text="{Binding SmartMeterTopicOrEntityId, UpdateSourceTrigger=PropertyChanged}" />
+                            </StackPanel>
+
+                            <StackPanel Grid.Column="2" Visibility="{Binding ShowSmartMeterUsernameField, Converter={StaticResource BoolVis}}">
+                                <TextBlock Text="{DynamicResource Settings.SmartMeterUsernameLabel}" Style="{StaticResource KpiLabelStyle}" Margin="0,0,0,4" />
+                                <TextBox Text="{Binding SmartMeterUsername, UpdateSourceTrigger=PropertyChanged}" />
+                            </StackPanel>
+
+                            <StackPanel Grid.Column="4" Visibility="{Binding ShowSmartMeterAuthFields, Converter={StaticResource BoolVis}}">
+                                <TextBlock Text="{Binding SmartMeterSecretLabel}" Style="{StaticResource KpiLabelStyle}" Margin="0,0,0,4" />
+                                <PasswordBox x:Name="SmartMeterSecretBox" />
+                            </StackPanel>
+                        </Grid>
+
+                        <StackPanel Orientation="Horizontal">
+                            <CheckBox Content="{DynamicResource Settings.SmartMeterTlsCheck}" IsChecked="{Binding SmartMeterUseTls}"
+                                      Visibility="{Binding ShowSmartMeterNetworkFields, Converter={StaticResource BoolVis}}"
+                                      Margin="0,0,14,0" />
+                            <Button Content="{DynamicResource Settings.SmartMeterSyncNow}" Style="{StaticResource GlassButtonStyle}" Command="{Binding SyncSmartMeterNowCommand}" />
+                            <TextBlock Text="{Binding SmartMeterStatusText}" Style="{StaticResource CaptionStyle}" VerticalAlignment="Center" Margin="10,0,0,0" />
+                        </StackPanel>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- SECTION 6: Nâng cao (Sampling, Retention, Calibration, Backup, Export, Capability Matrix) -->
+            <Expander Header="{DynamicResource Settings.SectionAdvanced}" IsExpanded="{Binding IsAdvancedMode, Mode=OneWay}">
+                <StackPanel Margin="0,8,0,0">
+                    <!-- Sampling & Retention -->
+                    <Grid Margin="0,0,0,12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="1.5*" />
+                            <ColumnDefinition Width="10" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="10" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="10" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0">
+                            <TextBlock Text="{DynamicResource Settings.SamplingPolicyLabel}" Style="{StaticResource KpiLabelStyle}" Margin="0,0,0,4" />
+                            <ComboBox ItemsSource="{Binding SamplingPolicyOptions}"
+                                      DisplayMemberPath="Label"
+                                      SelectedValuePath="Value"
+                                      SelectedValue="{Binding SelectedSamplingPolicy, Mode=TwoWay}" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="2">
+                            <TextBlock Text="{DynamicResource Settings.RawRetentionLabel}" Style="{StaticResource KpiLabelStyle}" Margin="0,0,0,4" />
+                            <TextBox Text="{Binding RawRetentionDays}" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="4">
+                            <TextBlock Text="{DynamicResource Settings.MinuteRetentionLabel}" Style="{StaticResource KpiLabelStyle}" Margin="0,0,0,4" />
+                            <TextBox Text="{Binding MinuteRetentionDays}" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="6">
+                            <TextBlock Text="{DynamicResource Settings.HourRetentionLabel}" Style="{StaticResource KpiLabelStyle}" Margin="0,0,0,4" />
+                            <TextBox Text="{Binding HourRetentionDays}" />
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- Calibration -->
+                    <Border Style="{StaticResource GlassSubCardStyle}" Margin="0,0,0,12">
+                        <StackPanel>
+                            <DockPanel Margin="0,0,0,8">
+                                <TextBlock Text="{DynamicResource Settings.CalibrationTitle}" FontWeight="SemiBold" />
+                                <TextBlock DockPanel.Dock="Right" Text="{Binding CalibrationStatusText}" Style="{StaticResource CaptionStyle}" />
+                            </DockPanel>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="10" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="10" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="8" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBox Grid.Column="0" Text="{Binding ExternalMeasuredAcWatts}" ToolTip="{DynamicResource Settings.CalibrationWattsTooltip}" />
+                                <ComboBox Grid.Column="2" ItemsSource="{Binding WorkloadOptions}"
+                                          DisplayMemberPath="Label"
+                                          SelectedValuePath="Value"
+                                          SelectedValue="{Binding SelectedWorkload, Mode=TwoWay}" />
+                                <Button Grid.Column="4" Content="{DynamicResource Settings.CalibrationCaptureBtn}" Style="{StaticResource GlassButtonStyle}" Command="{Binding CaptureCalibrationSampleCommand}" />
+                                <Button Grid.Column="6" Content="{DynamicResource Settings.CalibrationApplyBtn}" Style="{StaticResource AccentButtonStyle}" Command="{Binding ApplyCalibrationCommand}" />
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Backup, Integrity, Export & Diagnostics -->
+                    <Border Style="{StaticResource GlassSubCardStyle}" Margin="0,0,0,12">
+                        <StackPanel>
+                            <TextBlock Text="{DynamicResource Settings.DbBackupExportTitle}" FontWeight="SemiBold" Margin="0,0,0,8" />
+                            <WrapPanel Margin="0,0,0,8">
+                                <TextBlock Text="{DynamicResource Settings.DiagModePrefix}" Style="{StaticResource CaptionStyle}" />
+                                <TextBlock Text="{Binding CollectorMode}" Style="{StaticResource CaptionStyle}" />
+                                <TextBlock Text="{DynamicResource Settings.DiagDbPrefix}" Style="{StaticResource CaptionStyle}" />
+                                <TextBlock Text="{Binding DbSizeText}" Style="{StaticResource CaptionStyle}" />
+                                <TextBlock Text="{DynamicResource Settings.DiagIpcPrefix}" Style="{StaticResource CaptionStyle}" />
+                                <TextBlock Text="{Binding IpcLatencyText}" Style="{StaticResource CaptionStyle}" />
+                                <TextBlock Text="{DynamicResource Settings.DiagIntegrityPrefix}" Style="{StaticResource CaptionStyle}" />
+                                <TextBlock Text="{Binding IntegrityStatusText}" Style="{StaticResource CaptionStyle}" />
+                            </WrapPanel>
+                            <WrapPanel Margin="0,0,0,10">
+                                <Button Content="{DynamicResource Settings.RefreshDiagBtn}" Style="{StaticResource GlassButtonStyle}" Command="{Binding RefreshDiagnosticsCommand}" Margin="0,0,8,6" />
+                                <Button Content="{DynamicResource Settings.IntegrityCheckBtn}" Style="{StaticResource GlassButtonStyle}" Command="{Binding RunIntegrityCheckCommand}" Margin="0,0,8,6" />
+                                <Button Content="{DynamicResource Settings.HotBackupBtn}" Style="{StaticResource GlassButtonStyle}" Command="{Binding HotBackupCommand}" Margin="0,0,8,6" />
+                                <Button Content="{DynamicResource Settings.RestoreBackupBtn}" Style="{StaticResource GlassButtonStyle}" Command="{Binding RestoreBackupCommand}" Margin="0,0,8,6" />
+                            </WrapPanel>
+
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="150" />
+                                    <ColumnDefinition Width="10" />
+                                    <ColumnDefinition Width="148" />
+                                    <ColumnDefinition Width="10" />
+                                    <ColumnDefinition Width="148" />
+                                    <ColumnDefinition Width="10" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <ComboBox Grid.Column="0" ItemsSource="{Binding ExportFormatOptions}"
+                                          DisplayMemberPath="Label" SelectedValuePath="Value"
+                                          SelectedValue="{Binding SelectedExportFormat, Mode=TwoWay}" />
+                                <DatePicker Grid.Column="2" SelectedDate="{Binding ExportFromDate, Mode=TwoWay}" />
+                                <DatePicker Grid.Column="4" SelectedDate="{Binding ExportToDate, Mode=TwoWay}" />
+                                <Button Grid.Column="6" Content="{DynamicResource Settings.ExportReportBtn}" Style="{StaticResource AccentButtonStyle}" Command="{Binding ExportReportCommand}" />
+                            </Grid>
+
+                            <TextBlock Text="{Binding AdvancedOperationMessage}" Style="{StaticResource CaptionStyle}"
+                                       Foreground="{DynamicResource AccentEmeraldBrush}" Margin="0,8,0,0" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Capability Matrix -->
+                    <TextBlock Text="{DynamicResource Settings.CapabilityMatrixTitle}" FontWeight="SemiBold" Margin="0,0,0,6" />
+                    <DataGrid ItemsSource="{Binding CapabilityMatrix}" MaxHeight="220">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Binding="{Binding ProviderName}" Width="140">
+                                <DataGridTextColumn.Header><TextBlock Text="{DynamicResource Settings.CapColProvider}" /></DataGridTextColumn.Header>
+                            </DataGridTextColumn>
+                            <DataGridTextColumn Binding="{Binding ComponentName}" Width="180">
+                                <DataGridTextColumn.Header><TextBlock Text="{DynamicResource Settings.CapColComponent}" /></DataGridTextColumn.Header>
+                            </DataGridTextColumn>
+                            <DataGridTextColumn Binding="{Binding Availability}" Width="120">
+                                <DataGridTextColumn.Header><TextBlock Text="{DynamicResource Settings.CapColAvailability}" /></DataGridTextColumn.Header>
+                            </DataGridTextColumn>
+                            <DataGridTextColumn Binding="{Binding DiagnosticDetail}" Width="*">
+                                <DataGridTextColumn.Header><TextBlock Text="{DynamicResource Settings.CapColDetail}" /></DataGridTextColumn.Header>
+                            </DataGridTextColumn>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </StackPanel>
+            </Expander>
         </StackPanel>
     </ScrollViewer>
 </UserControl>

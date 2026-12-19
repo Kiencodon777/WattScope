@@ -2,11 +2,13 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Text.Json;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Hosting;
 using Serilog;
 using WattScope.Analytics;
 using WattScope.Core.Constants;
 using WattScope.Core.Enums;
+using WattScope.Core.Formatting;
 using WattScope.Core.Interfaces;
 using WattScope.Core.Models;
 using WattScope.Database;
@@ -23,6 +25,7 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
     private static readonly TimeSpan BatchFlushInterval = TimeSpan.FromSeconds(5);
     private const int BatchFlushMaxCount = 10;
     private static readonly TimeSpan SummaryRefreshInterval = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan RollupAndCheckpointInterval = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan RetentionInterval = TimeSpan.FromHours(1);
     private static readonly TimeSpan TariffCheckInterval = TimeSpan.FromHours(24);
     private static readonly TimeSpan TopologyFallbackInterval = TimeSpan.FromSeconds(30);
@@ -49,6 +52,7 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
     private readonly IHostApplicationLifetime? _hostLifetime;
 
     private readonly SemaphoreSlim _pipelineLock = new(1, 1);
+    private readonly SemaphoreSlim _topologyRefreshGate = new(1, 1);
     private readonly List<(PowerBreakdown Breakdown, EnergyDeltaResult Delta, decimal CostVnd, string TariffVersionId)> _pendingSampleBatch = [];
     private readonly List<AppEnergySample> _pendingAppSamples = [];
     private readonly TimeZoneInfo _vietnamTz = EvnReferenceSeeds.GetVietnamTimeZone();
@@ -63,6 +67,7 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
     private DateTimeOffset _startedUtc;
     private DateTimeOffset _lastFlushUtc = DateTimeOffset.UtcNow;
     private DateTimeOffset _lastSummaryRefreshUtc = DateTimeOffset.MinValue;
+    private DateTimeOffset _lastRollupCheckpointUtc = DateTimeOffset.UtcNow;
     private DateTimeOffset _lastRetentionUtc = DateTimeOffset.MinValue;
     private DateTimeOffset _lastTariffCheckUtc = DateTimeOffset.MinValue;
     private DateTimeOffset _lastTopologyFallbackUtc = DateTimeOffset.UtcNow;
@@ -71,6 +76,7 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
     private DateTimeOffset _lastSmartMeterPollUtc = DateTimeOffset.MinValue;
     private DateTimeOffset _lastDbSizeCheckUtc = DateTimeOffset.MinValue;
     private long _cachedDbSizeBytes;
+    private int _activeSampleIntervalMs = 1000;
     private readonly IReadOnlyList<string> _cachedProviderNames;
 
     private TelemetrySample? _latestSmartMeterSample;
@@ -79,6 +85,7 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
     private bool _smartMeterOfflineSyncPending = true;
 
     private LiveSnapshotDto? _latestSnapshot;
+    private ServiceStatusDto? _latestServiceStatus;
     private IReadOnlyList<SensorCapabilityEntry> _latestCapabilities = Array.Empty<SensorCapabilityEntry>();
     private IReadOnlyList<AppEnergySample> _latestTopApps = Array.Empty<AppEnergySample>();
     private AppAttributionResult? _latestAppResult;
@@ -89,11 +96,18 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
     private DateOnly _todayDateVn;
     private double _monthEnergyKwh;
     private decimal _monthCostVnd;
+    private double _validTelemetryHours;
+    private int _validTelemetryDays;
+    private DateOnly? _firstTelemetryDateInCycle;
+    private DateOnly? _lastValidSampleDateVn;
     private BillingResult? _latestCycleBilling;
     private PowerStateKind _activePowerState = PowerStateKind.Unknown;
     private DateTimeOffset? _lastSampleUtc;
     private int _knownMonitorCount = -1;
-    private volatile bool _topologyRefreshRequested;
+    private int _topologyRefreshQueued;
+    private int _topologyRefreshRunning;
+    private CancellationToken _stoppingToken = CancellationToken.None;
+    private volatile bool _stopped;
     private volatile bool _isSuspended;
     private volatile bool _isPaused;
     private DateTimeOffset? _pausedAtUtc;
@@ -151,7 +165,9 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        _stoppingToken = stoppingToken;
         _startedUtc = DateTimeOffset.UtcNow;
+        _lastRollupCheckpointUtc = _startedUtc;
         _todayDateVn = GetVietnamTodayDate(_startedUtc);
         bool hadCleanShutdown = ConsumeCleanShutdownMarker();
 
@@ -177,6 +193,10 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
 
         // 2. Load configuration, calibration, and active tariff
         _settings = await _database.LoadSettingsAsync(stoppingToken).ConfigureAwait(false);
+        if (_notifications is NotificationService notifLanguageSvc)
+        {
+            notifLanguageSvc.SetLanguage(_settings.Language);
+        }
         _activeCalibration = await GetActiveCalibrationSafeAsync(stoppingToken).ConfigureAwait(false);
         _activeTariff = await _database.GetActiveTariffAsync(stoppingToken).ConfigureAwait(false)
             ?? EvnReferenceSeeds.CreateDecision2892ReferenceSeed();
@@ -185,6 +205,8 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
         {
             SamplingPolicy = _settings.SamplingPolicy
         });
+        Volatile.Write(ref _activeSampleIntervalMs, (int)SamplingPolicyHelper.GetInterval(_settings.SamplingPolicy).TotalMilliseconds);
+        Volatile.Write(ref _latestServiceStatus, BuildServiceStatusUnsafe());
 
         LoadRuntimeState();
 
@@ -198,15 +220,34 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
         }
 
         // 4. Initialize hardware providers and capture initial snapshot + capabilities in a single poll
-        await _hardwareProvider.InitializeAsync(stoppingToken).ConfigureAwait(false);
+        try
+        {
+            await _hardwareProvider.InitializeAsync(stoppingToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "Hardware provider initialization reported a non-fatal error; continuing with available sensors.");
+        }
 
         // 5. Capture initial sample + capabilities and open IPC pipe promptly
         await RunSamplingCycleSafeAsync(SamplingPolicyHelper.GetInterval(_settings.SamplingPolicy), stoppingToken).ConfigureAwait(false);
-        if (_latestCapabilities.Count == 0)
+        if (Volatile.Read(ref _latestCapabilities).Count == 0)
         {
-            _latestCapabilities = await _hardwareProvider.DiscoverCapabilitiesAsync(stoppingToken).ConfigureAwait(false);
+            try
+            {
+                var caps = await _hardwareProvider.DiscoverCapabilitiesAsync(stoppingToken).ConfigureAwait(false);
+                Volatile.Write(ref _latestCapabilities, caps);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                Log.Warning(ex, "Initial capability discovery failed.");
+            }
         }
-        _knownMonitorCount = _latestCapabilities.Count(c => c.Category == ComponentCategory.Monitor);
+        Volatile.Write(ref _knownMonitorCount, Volatile.Read(ref _latestCapabilities).Count(c => c.Category == ComponentCategory.Monitor));
         await RefreshPeriodSummariesAsync(stoppingToken).ConfigureAwait(false);
         await FlushPendingBatchesSafeAsync(stoppingToken).ConfigureAwait(false);
 
@@ -268,6 +309,11 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
                 await EvaluateAlertsSafeAsync(stoppingToken).ConfigureAwait(false);
             }
 
+            if ((now - _lastRollupCheckpointUtc) >= RollupAndCheckpointInterval)
+            {
+                await RunIncrementalRollupAndPassiveCheckpointSafeAsync(now, stoppingToken).ConfigureAwait(false);
+            }
+
             if (_lastRetentionUtc == DateTimeOffset.MinValue && (now - _startedUtc) >= TimeSpan.FromSeconds(30) ||
                 _lastRetentionUtc != DateTimeOffset.MinValue && (now - _lastRetentionUtc) >= RetentionInterval)
             {
@@ -285,6 +331,7 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
         Log.Information("Stopping WattScope MonitoringHostedService...");
+        _stopped = true;
 
         _lifecycleMonitor.PowerModeChanged -= OnPowerModeChanged;
         _lifecycleMonitor.DeviceTopologyChanged -= OnDeviceTopologyChanged;
@@ -342,12 +389,6 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
                     return;
                 }
 
-                if (_topologyRefreshRequested)
-                {
-                    _topologyRefreshRequested = false;
-                    await HandleTopologyRefreshUnsafeAsync(ct).ConfigureAwait(false);
-                }
-
                 var nowUtc = DateTimeOffset.UtcNow;
                 var vnToday = GetVietnamTodayDate(nowUtc);
                 if (vnToday != _todayDateVn)
@@ -359,8 +400,22 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
                     _todayCostVnd = 0m;
                 }
 
-                // Poll hardware providers
-                var hardwareSamples = await _hardwareProvider.PollAsync(ct).ConfigureAwait(false);
+                // Poll hardware providers with fault isolation
+                IReadOnlyList<TelemetrySample> hardwareSamples;
+                try
+                {
+                    hardwareSamples = await _hardwareProvider.PollAsync(ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    Log.Warning(ex, "Hardware provider poll failed in sampling cycle; continuing with degraded sample set.");
+                    hardwareSamples = Array.Empty<TelemetrySample>();
+                }
+
                 var combinedRaw = new List<TelemetrySample>(hardwareSamples.Count + 1);
                 combinedRaw.AddRange(hardwareSamples);
 
@@ -373,27 +428,35 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
 
                 // Normalize telemetry
                 var normalized = _normalizer.Normalize(combinedRaw, configuredInterval, nowUtc);
-                _latestCapabilities = normalized.Capabilities;
+                Volatile.Write(ref _latestCapabilities, normalized.Capabilities);
 
-                // Topology change & 30s fallback check
-                var topoDiff = _topologyTracker.Update(normalized.Samples);
-                if (topoDiff.HasTopologyChange)
+                // Topology change & 30s fallback check (always executed off-lock to prevent 2.5s stalls)
+                try
                 {
-                    Log.Information(
-                        "Hardware topology change detected: +{Added} -{Removed}",
-                        topoDiff.AddedDeviceIds.Count,
-                        topoDiff.RemovedDeviceIds.Count);
-                    _topologyRefreshRequested = true;
-                }
-                else if ((nowUtc - _lastTopologyFallbackUtc) >= TopologyFallbackInterval)
-                {
-                    _lastTopologyFallbackUtc = nowUtc;
-                    int monitorCount = normalized.Capabilities.Count(c => c.Category == ComponentCategory.Monitor);
-                    if (_knownMonitorCount >= 0 && monitorCount != _knownMonitorCount)
+                    var topoDiff = _topologyTracker.Update(normalized.Samples);
+                    if (topoDiff.HasTopologyChange)
                     {
-                        _knownMonitorCount = monitorCount;
-                        await HandleTopologyRefreshUnsafeAsync(ct).ConfigureAwait(false);
+                        Log.Information(
+                            "Hardware topology change detected: +{Added} -{Removed}",
+                            topoDiff.AddedDeviceIds.Count,
+                            topoDiff.RemovedDeviceIds.Count);
+                        TriggerTopologyRefreshOffLock("TopologyTracker");
                     }
+                    else if ((nowUtc - _lastTopologyFallbackUtc) >= TopologyFallbackInterval)
+                    {
+                        _lastTopologyFallbackUtc = nowUtc;
+                        int monitorCount = normalized.Capabilities.Count(c => c.Category == ComponentCategory.Monitor);
+                        int knownCount = Volatile.Read(ref _knownMonitorCount);
+                        if (knownCount >= 0 && monitorCount != knownCount)
+                        {
+                            Volatile.Write(ref _knownMonitorCount, monitorCount);
+                            TriggerTopologyRefreshOffLock("MonitorCountFallback");
+                        }
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    Log.Debug(ex, "Topology tracking step failed in sampling cycle.");
                 }
 
                 // Compute PowerBreakdown
@@ -411,7 +474,18 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
                 var delta = _energyIntegrator.Integrate(breakdown, externalCounterWh);
                 if (delta.GapRecord is not null)
                 {
-                    await _database.RecordGapAsync(delta.GapRecord, ct).ConfigureAwait(false);
+                    try
+                    {
+                        await _database.RecordGapAsync(delta.GapRecord, ct).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Warning(ex, "Failed to record energy gap in SQLite; sampling continues.");
+                    }
                 }
 
                 // Incremental cost estimation for raw sample row
@@ -422,6 +496,23 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
                 _monthEnergyKwh += delta.DeltaKwh;
                 _monthCostVnd += stepCostVnd;
                 _lastSampleUtc = breakdown.TimestampUtc;
+                if (delta.IntegrationMethod != IntegrationMethod.GapSkipped)
+                {
+                    if (delta.DeltaTimeSeconds > 0 && double.IsFinite(delta.DeltaTimeSeconds))
+                    {
+                        _validTelemetryHours += delta.DeltaTimeSeconds / 3600.0;
+                    }
+                    _firstTelemetryDateInCycle ??= vnToday;
+                    if (_lastValidSampleDateVn != vnToday)
+                    {
+                        if (_validTelemetryDays == 0 || _lastValidSampleDateVn.HasValue)
+                        {
+                            _validTelemetryDays++;
+                        }
+                        _lastValidSampleDateVn = vnToday;
+                    }
+                }
+
                 if (double.IsFinite(breakdown.PTotalWatts) && breakdown.PTotalWatts >= 0.0)
                 {
                     _todayPeakWatts = Math.Max(_todayPeakWatts, breakdown.PTotalWatts);
@@ -442,7 +533,8 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
                     {
                         var appResult = await _appProfiler.SampleProcessesAsync(breakdown, appDelta, ct).ConfigureAwait(false);
                         _latestAppResult = appResult;
-                        _latestTopApps = appResult.Apps.Take(20).ToList();
+                        var topApps = appResult.Apps.Take(20).ToList();
+                        Volatile.Write(ref _latestTopApps, topApps);
                         foreach (var app in appResult.Apps.Where(a => a.AttributedWatts >= 0.05 || a.EnergyWh > 0.0).Take(25))
                         {
                             _pendingAppSamples.Add(app);
@@ -454,13 +546,22 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
                     }
                 }
 
-                _activePowerState = _powerStateDetector.Update(breakdown, _latestAppResult);
+                try
+                {
+                    _activePowerState = _powerStateDetector.Update(breakdown, _latestAppResult);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    Log.Debug(ex, "PowerStateDetector update skipped.");
+                }
 
                 // Buffer raw sample
                 _pendingSampleBatch.Add((breakdown, delta, stepCostVnd, _activeTariff.VersionId));
 
-                // Update live snapshot
-                _latestSnapshot = BuildSnapshotUnsafe(breakdown, delta);
+                // Publish immutable status + live snapshot atomically via Volatile.Write
+                var status = BuildServiceStatusUnsafe();
+                Volatile.Write(ref _latestServiceStatus, status);
+                Volatile.Write(ref _latestSnapshot, BuildSnapshotUnsafe(breakdown, delta, status));
             }
             finally
             {
@@ -594,19 +695,65 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
         }
     }
 
-    private async Task HandleTopologyRefreshUnsafeAsync(CancellationToken ct)
+    private void TriggerTopologyRefreshOffLock(string reason)
     {
-        try
+        if (_stopped || _stoppingToken.IsCancellationRequested)
         {
-            await _hardwareProvider.HandleTopologyChangeAsync(ct).ConfigureAwait(false);
-            _latestCapabilities = await _hardwareProvider.DiscoverCapabilitiesAsync(ct).ConfigureAwait(false);
-            _knownMonitorCount = _latestCapabilities.Count(c => c.Category == ComponentCategory.Monitor);
-            Log.Information("Hardware topology refreshed; discovered {Count} capabilities.", _latestCapabilities.Count);
+            return;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+
+        Interlocked.Exchange(ref _topologyRefreshQueued, 1);
+        if (Interlocked.CompareExchange(ref _topologyRefreshRunning, 1, 0) != 0)
         {
-            Log.Warning(ex, "HandleTopologyChangeAsync failed.");
+            return;
         }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                while (Interlocked.Exchange(ref _topologyRefreshQueued, 0) == 1)
+                {
+                    if (_stopped || _stoppingToken.IsCancellationRequested)
+                    {
+                        break;
+                    }
+
+                    await _topologyRefreshGate.WaitAsync(_stoppingToken).ConfigureAwait(false);
+                    try
+                    {
+                        await _hardwareProvider.HandleTopologyChangeAsync(_stoppingToken).ConfigureAwait(false);
+                        var caps = await _hardwareProvider.DiscoverCapabilitiesAsync(_stoppingToken).ConfigureAwait(false);
+                        Volatile.Write(ref _latestCapabilities, caps);
+                        Volatile.Write(ref _knownMonitorCount, caps.Count(c => c.Category == ComponentCategory.Monitor));
+                        Log.Information("Hardware topology refreshed off-lock ({Reason}); discovered {Count} capabilities.", reason, caps.Count);
+                    }
+                    catch (OperationCanceledException) when (_stoppingToken.IsCancellationRequested)
+                    {
+                        break;
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Warning(ex, "HandleTopologyChangeAsync failed ({Reason}).", reason);
+                    }
+                    finally
+                    {
+                        _topologyRefreshGate.Release();
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (_stoppingToken.IsCancellationRequested)
+            {
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _topologyRefreshRunning, 0);
+                if (Volatile.Read(ref _topologyRefreshQueued) == 1 && !_stopped && !_stoppingToken.IsCancellationRequested)
+                {
+                    TriggerTopologyRefreshOffLock("Coalesced");
+                }
+            }
+        }, CancellationToken.None);
     }
 
     private async Task FlushPendingBatchesSafeAsync(CancellationToken ct)
@@ -682,6 +829,12 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
                 double pendingAvgWatts = _pendingSampleBatch.Count > 0
                     ? _pendingSampleBatch.Average(x => x.Breakdown.PTotalWatts)
                     : 0.0;
+                double pendingValidHours = _pendingSampleBatch
+                    .Where(x => x.Delta.IntegrationMethod != IntegrationMethod.GapSkipped &&
+                                x.Delta.DeltaTimeSeconds > 0 &&
+                                double.IsFinite(x.Delta.DeltaTimeSeconds))
+                    .Sum(x => x.Delta.DeltaTimeSeconds) / 3600.0;
+                bool hasPendingValidSample = _pendingSampleBatch.Any(x => x.Delta.IntegrationMethod != IntegrationMethod.GapSkipped);
 
                 _todayEnergyKwh = todayReport.Timeline.TotalEnergyKwh + pendingKwh;
                 _todayCostVnd = todayReport.Billing.TotalCostIncVatVnd + pendingCost;
@@ -689,8 +842,38 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
                 _todayAvgWatts = todayReport.Timeline.AvgWatts > 0.0 ? todayReport.Timeline.AvgWatts : pendingAvgWatts;
                 _monthEnergyKwh = cycleReport.Timeline.TotalEnergyKwh + pendingKwh;
                 _monthCostVnd = cycleReport.Billing.TotalCostIncVatVnd + pendingCost;
-                _latestCycleBilling = cycleReport.Billing;
+                _validTelemetryHours = Math.Max(0.0, cycleReport.ValidTelemetryHours + pendingValidHours);
+                _firstTelemetryDateInCycle = cycleReport.FirstTelemetryDateInCycle
+                    ?? _firstTelemetryDateInCycle
+                    ?? (hasPendingValidSample ? vnToday : null);
+                _validTelemetryDays = Math.Max(
+                    cycleReport.ValidTelemetryDays,
+                    _firstTelemetryDateInCycle.HasValue ? 1 : 0);
+                if (hasPendingValidSample)
+                {
+                    _lastValidSampleDateVn = vnToday;
+                }
+
+                Volatile.Write(ref _latestCycleBilling, cycleReport.Billing);
                 _lastSummaryRefreshUtc = DateTimeOffset.UtcNow;
+
+                var existingSnap = Volatile.Read(ref _latestSnapshot);
+                if (existingSnap is not null)
+                {
+                    var updatedSnap = existingSnap with
+                    {
+                        TodayEnergyKwh = Math.Round(_todayEnergyKwh, 6),
+                        TodayCostVnd = Math.Round(_todayCostVnd, 0, MidpointRounding.AwayFromZero),
+                        MonthEnergyKwh = Math.Round(_monthEnergyKwh, 6),
+                        MonthCostVnd = Math.Round(_monthCostVnd, 0, MidpointRounding.AwayFromZero),
+                        TodayAvgWatts = Math.Round(_todayAvgWatts, 2),
+                        TodayPeakWatts = Math.Round(_todayPeakWatts, 2),
+                        ValidTelemetryHours = Math.Round(_validTelemetryHours, 3),
+                        ValidTelemetryDays = _validTelemetryDays,
+                        FirstTelemetryDateInCycle = _firstTelemetryDateInCycle
+                    };
+                    Volatile.Write(ref _latestSnapshot, updatedSnap);
+                }
             }
             finally
             {
@@ -710,7 +893,7 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
     {
         try
         {
-            var snapshot = _latestSnapshot;
+            var snapshot = Volatile.Read(ref _latestSnapshot);
             if (snapshot is null)
             {
                 return;
@@ -718,8 +901,8 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
 
             var alerts = await _notifications.EvaluateAlertsAsync(
                 snapshot.Breakdown,
-                _latestCycleBilling,
-                _latestCapabilities,
+                Volatile.Read(ref _latestCycleBilling),
+                Volatile.Read(ref _latestCapabilities),
                 _settings.Alerts,
                 ct).ConfigureAwait(false);
 
@@ -737,11 +920,57 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
         }
     }
 
+    private async Task RunIncrementalRollupAndPassiveCheckpointSafeAsync(DateTimeOffset nowUtc, CancellationToken ct)
+    {
+        _lastRollupCheckpointUtc = nowUtc;
+        try
+        {
+            if (_database is SqliteTelemetryDatabase sqliteDb)
+            {
+                await sqliteDb.MaterializeIncrementalRollupsAsync(nowUtc, ct).ConfigureAwait(false);
+                await RunPassiveWalCheckpointAsync(ct).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "Periodic incremental rollup / passive WAL checkpoint failed.");
+        }
+    }
+
+    private async Task RunPassiveWalCheckpointAsync(CancellationToken ct)
+    {
+        if (!File.Exists(_options.DatabasePath))
+        {
+            return;
+        }
+
+        var builder = new SqliteConnectionStringBuilder
+        {
+            DataSource = _options.DatabasePath,
+            Mode = SqliteOpenMode.ReadWrite,
+            Pooling = false,
+            DefaultTimeout = 5
+        };
+
+        await using var conn = new SqliteConnection(builder.ToString());
+        await conn.OpenAsync(ct).ConfigureAwait(false);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "PRAGMA wal_checkpoint(PASSIVE);";
+        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
     private async Task RunRetentionSafeAsync(DateTimeOffset nowUtc, CancellationToken ct)
     {
         try
         {
             await _database.RunRetentionAndRollupAsync(nowUtc, _settings, ct).ConfigureAwait(false);
+            if (_database is SqliteTelemetryDatabase)
+            {
+                await RunPassiveWalCheckpointAsync(ct).ConfigureAwait(false);
+            }
             _lastRetentionUtc = nowUtc;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -803,17 +1032,7 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
         {
             case IpcCommands.GetLiveSnapshot:
             {
-                await _pipelineLock.WaitAsync(ct).ConfigureAwait(false);
-                LiveSnapshotDto? snap;
-                try
-                {
-                    snap = _latestSnapshot;
-                }
-                finally
-                {
-                    _pipelineLock.Release();
-                }
-
+                var snap = Volatile.Read(ref _latestSnapshot);
                 if (snap is null)
                 {
                     return new IpcResponse(false, "Initial telemetry snapshot not yet ready.", null, corrId);
@@ -824,17 +1043,7 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
 
             case IpcCommands.GetCapabilityMatrix:
             {
-                IReadOnlyList<SensorCapabilityEntry> caps;
-                await _pipelineLock.WaitAsync(ct).ConfigureAwait(false);
-                try
-                {
-                    caps = _latestCapabilities;
-                }
-                finally
-                {
-                    _pipelineLock.Release();
-                }
-
+                var caps = Volatile.Read(ref _latestCapabilities);
                 return OkJson(caps, corrId);
             }
 
@@ -870,9 +1079,13 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
                 var limit = appReq is { Limit: > 0 } ? appReq.Limit : 20;
 
                 var apps = await _database.GetTopAppsAsync(fromUtc, toUtc, limit, ct).ConfigureAwait(false);
-                if (apps.Count == 0 && _latestTopApps.Count > 0)
+                if (apps.Count == 0)
                 {
-                    apps = _latestTopApps.Take(limit).ToList();
+                    var cachedApps = Volatile.Read(ref _latestTopApps);
+                    if (cachedApps.Count > 0)
+                    {
+                        apps = cachedApps.Take(limit).ToList();
+                    }
                 }
 
                 return OkJson(apps, corrId);
@@ -889,6 +1102,10 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
                 {
                     var oldPolicy = _settings.SamplingPolicy;
                     _settings = loadedSettings;
+                    if (_notifications is NotificationService notifSvc)
+                    {
+                        notifSvc.SetLanguage(loadedSettings.Language);
+                    }
                     _activeCalibration = loadedCal;
                     if (loadedTariff is not null)
                     {
@@ -901,6 +1118,8 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
                             SamplingPolicy = _settings.SamplingPolicy
                         });
                     }
+                    var status = BuildServiceStatusUnsafe();
+                    Volatile.Write(ref _latestServiceStatus, status);
                 }
                 finally
                 {
@@ -948,6 +1167,18 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
                     {
                         SamplingPolicy = policy
                     });
+
+                    var status = BuildServiceStatusUnsafe();
+                    Volatile.Write(ref _latestServiceStatus, status);
+                    var snap = Volatile.Read(ref _latestSnapshot);
+                    if (snap is not null)
+                    {
+                        Volatile.Write(ref _latestSnapshot, snap with
+                        {
+                            SamplingPolicy = policy,
+                            ServiceStatus = status
+                        });
+                    }
                 }
                 finally
                 {
@@ -1013,15 +1244,18 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
             case IpcCommands.GetServiceStatus:
             case "GetStatus":
             {
-                await _pipelineLock.WaitAsync(ct).ConfigureAwait(false);
-                try
+                var status = Volatile.Read(ref _latestServiceStatus);
+                if (status is not null)
                 {
-                    return OkJson(BuildServiceStatusUnsafe(), corrId);
+                    var freshStatus = status with
+                    {
+                        UptimeSeconds = Math.Round(Math.Max(0.0, (DateTimeOffset.UtcNow - _startedUtc).TotalSeconds), 1),
+                        IsMonitoringPaused = _isPaused
+                    };
+                    return OkJson(freshStatus, corrId);
                 }
-                finally
-                {
-                    _pipelineLock.Release();
-                }
+
+                return OkJson(BuildServiceStatusLockFree(), corrId);
             }
 
             case IpcCommands.PauseMonitoring:
@@ -1031,7 +1265,8 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
                 {
                     if (_isPaused)
                     {
-                        return OkJson(BuildServiceStatusUnsafe(), corrId);
+                        var currentStatus = Volatile.Read(ref _latestServiceStatus) ?? BuildServiceStatusUnsafe();
+                        return OkJson(currentStatus, corrId);
                     }
 
                     _isPaused = true;
@@ -1047,13 +1282,15 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
                     _lastSmartMeterCounterUtc = null;
 
                     var status = BuildServiceStatusUnsafe();
-                    if (_latestSnapshot is not null)
+                    Volatile.Write(ref _latestServiceStatus, status);
+                    var snap = Volatile.Read(ref _latestSnapshot);
+                    if (snap is not null)
                     {
-                        _latestSnapshot = _latestSnapshot with
+                        Volatile.Write(ref _latestSnapshot, snap with
                         {
                             IsMonitoringPaused = true,
                             ServiceStatus = status
-                        };
+                        });
                     }
 
                     Log.Information("Monitoring paused via IPC at {PausedAtUtc:O}.", _pausedAtUtc);
@@ -1072,7 +1309,8 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
                 {
                     if (!_isPaused)
                     {
-                        return OkJson(BuildServiceStatusUnsafe(), corrId);
+                        var currentStatus = Volatile.Read(ref _latestServiceStatus) ?? BuildServiceStatusUnsafe();
+                        return OkJson(currentStatus, corrId);
                     }
 
                     var resumeUtc = DateTimeOffset.UtcNow;
@@ -1102,13 +1340,15 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
                     await _database.RecordGapAsync(gap, ct).ConfigureAwait(false);
 
                     var status = BuildServiceStatusUnsafe();
-                    if (_latestSnapshot is not null)
+                    Volatile.Write(ref _latestServiceStatus, status);
+                    var snap = Volatile.Read(ref _latestSnapshot);
+                    if (snap is not null)
                     {
-                        _latestSnapshot = _latestSnapshot with
+                        Volatile.Write(ref _latestSnapshot, snap with
                         {
                             IsMonitoringPaused = false,
                             ServiceStatus = status
-                        };
+                        });
                     }
 
                     Log.Information("Monitoring resumed via IPC: recorded MonitoringPaused gap {Start:O} -> {End:O}.", startUtc, resumeUtc);
@@ -1246,6 +1486,17 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
         }
 
         await FlushPendingBatchesUnsafeAsync(ct).ConfigureAwait(false);
+        if (_database is SqliteTelemetryDatabase sqliteDb)
+        {
+            try
+            {
+                await sqliteDb.MaterializeIncrementalRollupsAsync(DateTimeOffset.UtcNow, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                Log.Warning(ex, "Incremental rollup materialization on clean shutdown failed.");
+            }
+        }
         _energyIntegrator.OnPowerTransition(PowerTransitionKind.CleanShutdown, DateTimeOffset.UtcNow, Stopwatch.GetTimestamp());
         SaveRuntimeStateUnsafe();
         await _database.CheckpointWalAsync(ct).ConfigureAwait(false);
@@ -1282,7 +1533,7 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
         else if (mode == PowerTransitionKind.Resume)
         {
             _isSuspended = false;
-            _topologyRefreshRequested = true;
+            TriggerTopologyRefreshOffLock("PowerResume");
             _ = Task.Run(async () =>
             {
                 await _pipelineLock.WaitAsync(CancellationToken.None).ConfigureAwait(false);
@@ -1338,24 +1589,65 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
 
     private void OnDeviceTopologyChanged()
     {
-        _topologyRefreshRequested = true;
-        Log.Information("WM_DEVICECHANGE topology refresh queued.");
+        Log.Information("WM_DEVICECHANGE topology refresh queued off-lock.");
+        TriggerTopologyRefreshOffLock("WM_DEVICECHANGE");
     }
 
-    private LiveSnapshotDto BuildSnapshotUnsafe(PowerBreakdown breakdown, EnergyDeltaResult delta)
+    private LiveSnapshotDto BuildSnapshotUnsafe(PowerBreakdown breakdown, EnergyDeltaResult delta, ServiceStatusDto status)
     {
+        bool vi = WattScopeFormatter.IsVietnamese(_settings.Language);
         var warnings = new List<string>();
         if (!string.IsNullOrWhiteSpace(_integrityWarning))
         {
-            warnings.Add($"Database integrity notice: {_integrityWarning}");
+            warnings.Add(vi
+                ? $"Cảnh báo toàn vẹn cơ sở dữ liệu: {_integrityWarning}"
+                : $"Database integrity notice: {_integrityWarning}");
         }
         if (!_activeTariff.VerifiedFromOfficialWeb)
         {
-            warnings.Add("Tariff schedule using embedded reference seed (live EVN web verification pending).");
+            warnings.Add(vi
+                ? "Biểu giá đang dùng bản tham chiếu nội bộ (chờ xác minh trực tuyến từ EVN)."
+                : "Tariff schedule using embedded reference seed (live EVN web verification pending).");
         }
         if (!_settings.PowerModel.Psu.IsUserConfigured && _activeCalibration is null or { SampleCount: 0 })
         {
-            warnings.Add("PSU curve uses generic 550W 80 PLUS Bronze default until calibrated.");
+            warnings.Add(vi
+                ? "Đang dùng đường cong PSU mặc định generic 450W chưa chứng nhận (hiệu suất ~72%) cho đến khi hiệu chỉnh."
+                : "PSU curve uses generic 450W uncertified default (~72% efficiency) until calibrated.");
+        }
+
+        double pcAcWatts = double.IsFinite(breakdown.PPcAcWatts) && breakdown.PPcAcWatts > 0.0
+            ? breakdown.PPcAcWatts
+            : 0.0;
+        double systemBackgroundWatts = 0.0;
+        double unallocatedWatts = pcAcWatts;
+        var appResult = _latestAppResult;
+        if (appResult is not null && pcAcWatts > 0.0)
+        {
+            double userAppsSum = 0.0;
+            foreach (var app in appResult.Apps)
+            {
+                if (double.IsFinite(app.AttributedWatts) && app.AttributedWatts > 0.0)
+                {
+                    userAppsSum += app.AttributedWatts;
+                }
+            }
+
+            double rawSysBg = double.IsFinite(appResult.SystemBackgroundWatts) && appResult.SystemBackgroundWatts > 0.0
+                ? appResult.SystemBackgroundWatts
+                : 0.0;
+
+            if (userAppsSum + rawSysBg > pcAcWatts && (userAppsSum + rawSysBg) > 0.0)
+            {
+                double scale = pcAcWatts / (userAppsSum + rawSysBg);
+                systemBackgroundWatts = rawSysBg * scale;
+                unallocatedWatts = Math.Max(0.0, pcAcWatts - (userAppsSum * scale) - systemBackgroundWatts);
+            }
+            else
+            {
+                systemBackgroundWatts = rawSysBg;
+                unallocatedWatts = Math.Max(0.0, pcAcWatts - userAppsSum - systemBackgroundWatts);
+            }
         }
 
         return new LiveSnapshotDto
@@ -1367,18 +1659,23 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
             MonthEnergyKwh = Math.Round(_monthEnergyKwh, 6),
             MonthCostVnd = Math.Round(_monthCostVnd, 0, MidpointRounding.AwayFromZero),
             ActivePowerState = _activePowerState,
-            TopApps = _latestTopApps,
+            TopApps = Volatile.Read(ref _latestTopApps),
             ActiveTariff = _activeTariff,
             SamplingPolicy = _settings.SamplingPolicy,
             IsElevated = _options.IsElevated,
             CollectorMode = GetCollectorModeLabel(),
-            ServiceVersion = typeof(MonitoringHostedService).Assembly.GetName().Version?.ToString(3) ?? "1.0.0",
-            Capabilities = _latestCapabilities,
+            ServiceVersion = typeof(MonitoringHostedService).Assembly.GetName().Version?.ToString(3) ?? "2.0.0",
+            Capabilities = Volatile.Read(ref _latestCapabilities),
             Warnings = warnings,
-            ServiceStatus = BuildServiceStatusUnsafe(),
+            ServiceStatus = status,
             IsMonitoringPaused = _isPaused,
             TodayAvgWatts = Math.Round(_todayAvgWatts, 2),
-            TodayPeakWatts = Math.Round(_todayPeakWatts, 2)
+            TodayPeakWatts = Math.Round(_todayPeakWatts, 2),
+            SystemBackgroundWatts = Math.Round(systemBackgroundWatts, 2),
+            UnallocatedWatts = Math.Round(unallocatedWatts, 2),
+            ValidTelemetryHours = Math.Round(_validTelemetryHours, 3),
+            ValidTelemetryDays = _validTelemetryDays,
+            FirstTelemetryDateInCycle = _firstTelemetryDateInCycle
         };
     }
 
@@ -1387,19 +1684,36 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
         var now = DateTimeOffset.UtcNow;
         if (_lastDbSizeCheckUtc == DateTimeOffset.MinValue || (now - _lastDbSizeCheckUtc) >= DbSizeCacheInterval)
         {
-            _cachedDbSizeBytes = File.Exists(_options.DatabasePath) ? new FileInfo(_options.DatabasePath).Length : 0;
+            long size = File.Exists(_options.DatabasePath) ? new FileInfo(_options.DatabasePath).Length : 0;
+            Interlocked.Exchange(ref _cachedDbSizeBytes, size);
             _lastDbSizeCheckUtc = now;
         }
 
-        var intervalMs = (int)SamplingPolicyHelper.GetInterval(_settings.SamplingPolicy).TotalMilliseconds;
+        int intervalMs = (int)SamplingPolicyHelper.GetInterval(_settings.SamplingPolicy).TotalMilliseconds;
+        Volatile.Write(ref _activeSampleIntervalMs, intervalMs);
         return new ServiceStatusDto(
             GetCollectorModeLabel(),
             _options.IsElevated,
             _options.DatabasePath,
-            Math.Round((now - _startedUtc).TotalSeconds, 1),
+            Math.Round(Math.Max(0.0, (now - _startedUtc).TotalSeconds), 1),
             intervalMs,
             _lastSampleUtc,
-            _cachedDbSizeBytes,
+            Interlocked.Read(ref _cachedDbSizeBytes),
+            _cachedProviderNames,
+            _isPaused);
+    }
+
+    private ServiceStatusDto BuildServiceStatusLockFree()
+    {
+        var now = DateTimeOffset.UtcNow;
+        return new ServiceStatusDto(
+            GetCollectorModeLabel(),
+            _options.IsElevated,
+            _options.DatabasePath,
+            Math.Round(Math.Max(0.0, (now - _startedUtc).TotalSeconds), 1),
+            Volatile.Read(ref _activeSampleIntervalMs),
+            null,
+            Interlocked.Read(ref _cachedDbSizeBytes),
             _cachedProviderNames,
             _isPaused);
     }

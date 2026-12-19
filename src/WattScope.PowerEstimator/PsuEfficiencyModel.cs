@@ -9,7 +9,7 @@ namespace WattScope.PowerEstimator;
 /// </summary>
 public static class PsuEfficiencyModel
 {
-    public const double DefaultRatedWatts = 550.0;
+    public const double DefaultRatedWatts = 450.0;
     public const double MinLoadFraction = 0.01;
     public const double MaxLoadFraction = 1.20;
 
