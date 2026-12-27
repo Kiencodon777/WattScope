@@ -180,7 +180,7 @@ public sealed partial class SettingsViewModel : ObservableObject, IPageActivatab
     private int _hourRetentionDays = 730;
 
     [ObservableProperty]
-    private int _appRetentionDays = 30;
+    private int _appRetentionDays = 3;
 
     [ObservableProperty]
     private double _externalMeasuredAcWatts = 120.0;

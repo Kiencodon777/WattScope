@@ -1,6 +1,24 @@
-# WattScope V2.0.0 — Changelog (`CHANGELOG_V2.md`)
+# WattScope V2.1.0 — Changelog (`CHANGELOG_V2.md`)
 
-**Phiên bản:** `2.0.0` (nâng cấp từ V1 baseline commit `e27d0d97237920e9255f2981a4360a8e620db873`)  
+## Phiên bản `2.1.0` (Tối ưu RAM siêu nhẹ & Chống phình SQLite)
+
+1. **Cấu hình .NET 8 Low-Memory GC tích hợp sẵn (`runtimeconfig.template.json`):**
+   - Áp dụng trực tiếp cho cả `WattScope.BackgroundService` (`HeapHardLimit = 80 MB`) và `WattScope.UI` (`HeapHardLimit = 96 MB`) với `System.GC.Server = false`, `System.GC.ConserveMemory = 9`, `System.GC.RetainVM = false`. Tự động đóng gói vào cả bản cài đặt lẫn file đơn (`PublishSingleFile`), không cần script hay Scheduled Task bên ngoài.
+2. **Tự động xả Working Set nội bộ (`WattScope.Core.Runtime.MemoryTrimmer`):**
+   - Tích hợp `psapi.dll` `EmptyWorkingSet` (fallback `SetProcessWorkingSetSizeEx`) trực tiếp trong C#:
+     - `WattScope.BackgroundService`: tự nén heap & xả Working Set ngay sau khi khởi động, mỗi 5 phút sau rollup/checkpoint, và nén sâu sau chu kỳ retention hàng giờ.
+     - `WattScope.UI`: tự xả Working Set 2 nhịp sau khi đóng cửa sổ về khay hệ thống hoặc khởi động `--minimized` và định kỳ mỗi 5 phút ở trạng thái ẩn khay.
+3. **Chống phình cơ sở dữ liệu SQLite & Giới hạn RAM cache (`SqliteTelemetryDatabase` + `MonitoringHostedService`):**
+   - Giới hạn cache & WAL trong `ApplyPragmasAsync`: `PRAGMA cache_size=-2000` (~2 MB), `PRAGMA mmap_size=0`, `PRAGMA wal_autocheckpoint=1000` (~4 MB), `PRAGMA journal_size_limit=8388608` (8 MB) và `PRAGMA auto_vacuum=INCREMENTAL` cho DB mới.
+   - Tự động dọn các dòng `component_samples_raw` đã tổng hợp xong vào `component_rollups_day` quá 1 giờ (triệt tiêu nguyên nhân chính khiến DB phình ~600 MB/tuần trong khi vẫn bảo toàn 100% lịch sử năng lượng theo ngày).
+   - Gom mẫu `app_energy_samples` theo chu kỳ 15 giây (giảm 5x số dòng ghi đĩa, giữ nguyên 100% `EnergyWh` và vẫn cập nhật UI 3 giây/lần), chỉnh mặc định `AppRetentionDays = 3` (lịch sử theo ngày vẫn lưu dài hạn trong `app_rollups_day`).
+   - Bổ sung `CompactDatabaseAsync` (`VACUUM` / `incremental_vacuum` + `PRAGMA wal_checkpoint(TRUNCATE)` + `PRAGMA shrink_memory`) tự chạy sau retention hàng giờ, `EnsureReadyForUiAsync` giúp UI mở nhanh mà không quét `PRAGMA integrity_check` toàn bộ DB lớn mỗi lần mở cửa sổ, và script nâng cấp + dọn DB cũ `scripts/upgrade-and-compact-db.ps1` (`116 / 116` automated tests passed).
+
+---
+
+## Phiên bản `2.0.0` (Minimal Liquid Glass Edition)
+
+**Phiên bản gốc V2:** `2.0.0` (nâng cấp từ V1 baseline commit `e27d0d97237920e9255f2981a4360a8e620db873`)  
 **Chủ đề thiết kế:** Minimal Liquid Glass Edition (Dark-first + Light Mode đạt WCAG AA, tiếng Việt mặc định `vi-VN`, hỗ trợ chuyển `en-US`)
 
 ---

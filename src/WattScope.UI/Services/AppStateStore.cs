@@ -7,6 +7,7 @@ using WattScope.Core.Enums;
 using WattScope.Core.Formatting;
 using WattScope.Core.Interfaces;
 using WattScope.Core.Models;
+using WattScope.Core.Runtime;
 using WattScope.Database;
 using WattScope.Notifications;
 
@@ -16,6 +17,8 @@ public sealed class AppStateStore : IDisposable
 {
     private const int LiveBufferCapacity = 300;
     private const int TrayWatchdogIntervalMs = 15_000;
+    private static readonly TimeSpan PeriodicMemoryTrimInterval = TimeSpan.FromMinutes(5);
+    private DateTimeOffset _lastMemoryTrimUtc = DateTimeOffset.UtcNow;
 
     private readonly IpcPipeClient _ipc;
     private readonly SqliteTelemetryDatabase _database;
@@ -101,7 +104,7 @@ public sealed class AppStateStore : IDisposable
         _isUiActive = startUiActive;
         try
         {
-            await _database.InitializeAsync(ct).ConfigureAwait(false);
+            await _database.EnsureReadyForUiAsync(ct).ConfigureAwait(false);
             Settings = await _database.LoadSettingsAsync(ct).ConfigureAwait(false);
             ActiveTariff = await _database.GetActiveTariffAsync(ct).ConfigureAwait(false)
                 ?? EvnReferenceSeeds.CreateDecision2892ReferenceSeed();
@@ -468,12 +471,23 @@ public sealed class AppStateStore : IDisposable
                     {
                         await RunTrayWatchdogTickAsync(ct).ConfigureAwait(false);
                     }
+                    if ((DateTimeOffset.UtcNow - _lastMemoryTrimUtc) >= PeriodicMemoryTrimInterval)
+                    {
+                        _lastMemoryTrimUtc = DateTimeOffset.UtcNow;
+                        MemoryTrimmer.TrimWorkingSet(compactGc: true);
+                    }
                     await Task.Delay(TrayWatchdogIntervalMs, ct).ConfigureAwait(false);
                     continue;
                 }
 
                 await PollOnceAsync(ct).ConfigureAwait(false);
                 cycle++;
+
+                if ((DateTimeOffset.UtcNow - _lastMemoryTrimUtc) >= PeriodicMemoryTrimInterval)
+                {
+                    _lastMemoryTrimUtc = DateTimeOffset.UtcNow;
+                    MemoryTrimmer.TrimWorkingSet(compactGc: false);
+                }
 
                 if (cycle % 5 == 0)
                 {

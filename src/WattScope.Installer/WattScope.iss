@@ -2,7 +2,7 @@
 ; Optional template for external ISCC builds; native standalone WattScopeSetup.exe is built by scripts/package.ps1.
 
 #define MyAppName "WattScope V2 – Giám sát điện năng PC"
-#define MyAppVersion "2.0.0"
+#define MyAppVersion "2.1.0"
 #define MyAppPublisher "WattScope"
 #define MyAppExeName "WattScope.exe"
 #define MySvcExeName "WattScope.BackgroundService.exe"

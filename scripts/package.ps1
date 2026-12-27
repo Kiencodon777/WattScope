@@ -37,7 +37,7 @@ try {
     Copy-Item -Path (Join-Path $appDir "*") -Destination $portableStage -Recurse -Force
     Set-Content -Path (Join-Path $portableStage "portable.flag") -Value "portable=true" -Encoding ASCII
     @"
-WattScope - PC Energy Monitor (Portable Edition v2.0.0)
+WattScope - PC Energy Monitor (Portable Edition v2.1.0)
 =======================================================
 1. Run WattScope.exe (it automatically starts WattScope.BackgroundService.exe in --user-mode --portable).
 2. All telemetry database (wattscope.db), logs, backups, and cache stay inside .\data\ next to WattScope.exe.

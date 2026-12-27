@@ -11,6 +11,7 @@ using WattScope.Core.Enums;
 using WattScope.Core.Formatting;
 using WattScope.Core.Interfaces;
 using WattScope.Core.Models;
+using WattScope.Core.Runtime;
 using WattScope.Database;
 using WattScope.EnergyEngine;
 using WattScope.Hardware;
@@ -30,7 +31,9 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
     private static readonly TimeSpan TariffCheckInterval = TimeSpan.FromHours(24);
     private static readonly TimeSpan TopologyFallbackInterval = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan AppSampleInterval = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan AppPersistInterval = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan DbSizeCacheInterval = TimeSpan.FromSeconds(5);
+    private const long WalTruncateThresholdBytes = 12L * 1024 * 1024;
 
     private readonly HostRuntimeOptions _options;
     private readonly IHardwareSensorProvider _hardwareProvider;
@@ -55,6 +58,8 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
     private readonly SemaphoreSlim _topologyRefreshGate = new(1, 1);
     private readonly List<(PowerBreakdown Breakdown, EnergyDeltaResult Delta, decimal CostVnd, string TariffVersionId)> _pendingSampleBatch = [];
     private readonly List<AppEnergySample> _pendingAppSamples = [];
+    private readonly Dictionary<string, AppPersistAccumulator> _appPersistBuffer = new(StringComparer.OrdinalIgnoreCase);
+    private DateTimeOffset _lastAppPersistFlushUtc = DateTimeOffset.UtcNow;
     private readonly TimeZoneInfo _vietnamTz = EvnReferenceSeeds.GetVietnamTimeZone();
 
     internal event Action? ShutdownRequested;
@@ -252,7 +257,13 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
         await FlushPendingBatchesSafeAsync(stoppingToken).ConfigureAwait(false);
 
         // Compact transient startup WMI/LHM/SQLite allocations once before steady-state loop
-        GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+        var startupTrim = MemoryTrimmer.TrimWorkingSet(compactGc: true);
+        Log.Information(
+            "Post-startup WorkingSet trim: Succeeded={Succeeded}, Before={BeforeMb:F1} MB, After={AfterMb:F1} MB, Private={PrivMb:F1} MB",
+            startupTrim.Succeeded,
+            startupTrim.WorkingSetBeforeBytes / (1024.0 * 1024.0),
+            startupTrim.WorkingSetAfterBytes / (1024.0 * 1024.0),
+            startupTrim.PrivateMemoryBytes / (1024.0 * 1024.0));
 
         // 6. Hook power & device topology lifecycle monitors
         _lifecycleMonitor.PowerModeChanged += OnPowerModeChanged;
@@ -537,7 +548,11 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
                         Volatile.Write(ref _latestTopApps, topApps);
                         foreach (var app in appResult.Apps.Where(a => a.AttributedWatts >= 0.05 || a.EnergyWh > 0.0).Take(25))
                         {
-                            _pendingAppSamples.Add(app);
+                            AccumulateAppSampleForPersistenceUnsafe(app);
+                        }
+                        if ((nowUtc - _lastAppPersistFlushUtc) >= AppPersistInterval)
+                        {
+                            DrainAppPersistBufferUnsafe(nowUtc);
                         }
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
@@ -763,7 +778,7 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
             await _pipelineLock.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                await FlushPendingBatchesUnsafeAsync(ct).ConfigureAwait(false);
+                await FlushPendingBatchesUnsafeAsync(ct, forceDrainAppBuffer: false).ConfigureAwait(false);
             }
             finally
             {
@@ -779,7 +794,7 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
         }
     }
 
-    private async Task FlushPendingBatchesUnsafeAsync(CancellationToken ct)
+    private async Task FlushPendingBatchesUnsafeAsync(CancellationToken ct, bool forceDrainAppBuffer = false)
     {
         if (_pendingSampleBatch.Count > 0)
         {
@@ -788,6 +803,10 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
             _pendingSampleBatch.Clear();
         }
 
+        if (forceDrainAppBuffer)
+        {
+            DrainAppPersistBufferUnsafe(DateTimeOffset.UtcNow);
+        }
         if (_pendingAppSamples.Count > 0)
         {
             var appCopy = _pendingAppSamples.ToList();
@@ -928,8 +947,18 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
             if (_database is SqliteTelemetryDatabase sqliteDb)
             {
                 await sqliteDb.MaterializeIncrementalRollupsAsync(nowUtc, ct).ConfigureAwait(false);
-                await RunPassiveWalCheckpointAsync(ct).ConfigureAwait(false);
+                var walPath = _options.DatabasePath + "-wal";
+                if (File.Exists(walPath) && new FileInfo(walPath).Length >= WalTruncateThresholdBytes)
+                {
+                    await sqliteDb.CheckpointWalAsync(ct).ConfigureAwait(false);
+                }
+                else
+                {
+                    await RunPassiveWalCheckpointAsync(ct).ConfigureAwait(false);
+                }
             }
+
+            MemoryTrimmer.TrimWorkingSet(compactGc: false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -958,7 +987,7 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
         await using var conn = new SqliteConnection(builder.ToString());
         await conn.OpenAsync(ct).ConfigureAwait(false);
         await using var cmd = conn.CreateCommand();
-        cmd.CommandText = "PRAGMA wal_checkpoint(PASSIVE);";
+        cmd.CommandText = "PRAGMA wal_checkpoint(PASSIVE); PRAGMA shrink_memory;";
         await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
@@ -967,10 +996,19 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
         try
         {
             await _database.RunRetentionAndRollupAsync(nowUtc, _settings, ct).ConfigureAwait(false);
-            if (_database is SqliteTelemetryDatabase)
+            if (_database is SqliteTelemetryDatabase sqliteDb)
             {
-                await RunPassiveWalCheckpointAsync(ct).ConfigureAwait(false);
+                var (beforeBytes, afterBytes, ranVacuum) = await sqliteDb.CompactDatabaseAsync(fullVacuum: false, ct).ConfigureAwait(false);
+                if (ranVacuum || afterBytes < beforeBytes)
+                {
+                    Log.Information(
+                        "SQLite compaction completed: Before={BeforeMb:F1} MB, After={AfterMb:F1} MB, FullVacuum={RanVacuum}",
+                        beforeBytes / (1024.0 * 1024.0),
+                        afterBytes / (1024.0 * 1024.0),
+                        ranVacuum);
+                }
             }
+            MemoryTrimmer.TrimWorkingSet(compactGc: true);
             _lastRetentionUtc = nowUtc;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -980,6 +1018,74 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
         {
             Log.Warning(ex, "Database retention and rollup failed.");
             _lastRetentionUtc = nowUtc;
+        }
+    }
+
+    private void AccumulateAppSampleForPersistenceUnsafe(AppEnergySample sample)
+    {
+        if (!_appPersistBuffer.TryGetValue(sample.ProcessName, out var acc))
+        {
+            acc = new AppPersistAccumulator(sample.ProcessName);
+            _appPersistBuffer[sample.ProcessName] = acc;
+        }
+        acc.Add(sample);
+    }
+
+    private void DrainAppPersistBufferUnsafe(DateTimeOffset nowUtc)
+    {
+        if (_appPersistBuffer.Count == 0)
+        {
+            _lastAppPersistFlushUtc = nowUtc;
+            return;
+        }
+
+        foreach (var acc in _appPersistBuffer.Values)
+        {
+            _pendingAppSamples.Add(acc.ToAggregatedSample());
+        }
+        _appPersistBuffer.Clear();
+        _lastAppPersistFlushUtc = nowUtc;
+    }
+
+    private sealed class AppPersistAccumulator(string processName)
+    {
+        private readonly string _processName = processName;
+        private DateTimeOffset _lastTs;
+        private int _lastPid;
+        private double _cpuSum;
+        private double _gpuSum;
+        private double _diskSum;
+        private double _memSum;
+        private double _wattsSum;
+        private double _energyWhSum;
+        private int _count;
+
+        public void Add(AppEnergySample sample)
+        {
+            _lastTs = sample.TimestampUtc;
+            _lastPid = sample.Pid;
+            _cpuSum += sample.CpuPercent;
+            _gpuSum += sample.GpuPercent;
+            _diskSum += sample.DiskBytesPerSec;
+            _memSum += sample.MemoryMb;
+            _wattsSum += sample.AttributedWatts;
+            _energyWhSum += sample.EnergyWh;
+            _count++;
+        }
+
+        public AppEnergySample ToAggregatedSample()
+        {
+            double n = Math.Max(1, _count);
+            return new AppEnergySample(
+                _lastTs,
+                _processName,
+                _lastPid,
+                _cpuSum / n,
+                _gpuSum / n,
+                _diskSum / n,
+                _memSum / n,
+                _wattsSum / n,
+                _energyWhSum);
         }
     }
 
@@ -1230,7 +1336,7 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
                 await _pipelineLock.WaitAsync(ct).ConfigureAwait(false);
                 try
                 {
-                    await FlushPendingBatchesUnsafeAsync(ct).ConfigureAwait(false);
+                    await FlushPendingBatchesUnsafeAsync(ct, forceDrainAppBuffer: true).ConfigureAwait(false);
                 }
                 finally
                 {
@@ -1271,7 +1377,7 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
 
                     _isPaused = true;
                     _pausedAtUtc = DateTimeOffset.UtcNow;
-                    await FlushPendingBatchesUnsafeAsync(ct).ConfigureAwait(false);
+                    await FlushPendingBatchesUnsafeAsync(ct, forceDrainAppBuffer: true).ConfigureAwait(false);
 
                     _energyIntegrator = new EnergyIntegrator(new EnergyIntegratorOptions
                     {
@@ -1485,7 +1591,7 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
             await _database.RecordGapAsync(gap, ct).ConfigureAwait(false);
         }
 
-        await FlushPendingBatchesUnsafeAsync(ct).ConfigureAwait(false);
+        await FlushPendingBatchesUnsafeAsync(ct, forceDrainAppBuffer: true).ConfigureAwait(false);
         if (_database is SqliteTelemetryDatabase sqliteDb)
         {
             try
@@ -1516,7 +1622,7 @@ public sealed class MonitoringHostedService : Microsoft.Extensions.Hosting.Backg
                 await _pipelineLock.WaitAsync(CancellationToken.None).ConfigureAwait(false);
                 try
                 {
-                    await FlushPendingBatchesUnsafeAsync(CancellationToken.None).ConfigureAwait(false);
+                    await FlushPendingBatchesUnsafeAsync(CancellationToken.None, forceDrainAppBuffer: true).ConfigureAwait(false);
                     _energyIntegrator.OnPowerTransition(PowerTransitionKind.Suspend, DateTimeOffset.UtcNow, Stopwatch.GetTimestamp());
                     Log.Information("System Suspend received: flushed DB batch and marked EnergyIntegrator suspended.");
                 }

@@ -10,6 +10,7 @@ using WattScope.Calibration;
 using WattScope.Core.Constants;
 using WattScope.Core.Enums;
 using WattScope.Core.Interfaces;
+using WattScope.Core.Runtime;
 using WattScope.Database;
 using WattScope.Notifications;
 using WattScope.PowerEstimator;
@@ -99,6 +100,10 @@ public partial class App : Application
         }
 
         SyncUiPollingState();
+        if (startMinimized)
+        {
+            ScheduleMemoryTrim(compactGc: true);
+        }
     }
 
     private void StartSingleInstanceActivationListener(CancellationToken ct)
@@ -348,6 +353,7 @@ public partial class App : Application
         }
         _services?.GetRequiredService<AppStateStore>().ClearLiveVisualCache();
         SyncUiPollingState();
+        ScheduleMemoryTrim(compactGc: true);
     }
 
     private void ShowMiniMonitor()
@@ -410,6 +416,35 @@ public partial class App : Application
 
         bool anyVisible = (_mainWindow is { IsVisible: true }) || (_miniWindow is { IsVisible: true });
         _services.GetRequiredService<AppStateStore>().SetUiActive(anyVisible);
+        if (!anyVisible)
+        {
+            ScheduleMemoryTrim(compactGc: true);
+        }
+    }
+
+    private static void ScheduleMemoryTrim(bool compactGc)
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(350).ConfigureAwait(false);
+                var result = MemoryTrimmer.TrimWorkingSet(compactGc);
+                // Second lightweight trim after WPF/DWM finishes releasing closed window render surfaces
+                await Task.Delay(2200).ConfigureAwait(false);
+                var followUp = MemoryTrimmer.TrimWorkingSet(compactGc: false);
+                Log.Debug(
+                    "UI WorkingSet trim: Succeeded={Succeeded}, Before={BeforeMb:F1} MB, After={AfterMb:F1} MB, Final={FinalMb:F1} MB, Private={PrivMb:F1} MB",
+                    result.Succeeded,
+                    result.WorkingSetBeforeBytes / (1024.0 * 1024.0),
+                    result.WorkingSetAfterBytes / (1024.0 * 1024.0),
+                    followUp.WorkingSetAfterBytes / (1024.0 * 1024.0),
+                    followUp.PrivateMemoryBytes / (1024.0 * 1024.0));
+            }
+            catch
+            {
+            }
+        });
     }
 
     private async void ExitApplication(bool stopCollector)

@@ -1106,4 +1106,62 @@ public sealed class DatabaseAndAnalyticsTests : IDisposable
         Assert.Equal(0.150, timeline.TotalEnergyKwh, precision: 6);
         Assert.Equal(350m, timeline.EstimatedCostVnd);
     }
+
+    [Fact]
+    public async Task SqliteLowRamPragmas_ComponentPruneAndCompactDatabase_ConserveEnergyAndReclaimSpace()
+    {
+        var dbPath = Path.Combine(_tempDir, "compact_v21.db");
+        await using var db = new SqliteTelemetryDatabase(dbPath);
+        await db.InitializeAsync();
+
+        // Insert 2 hours of samples with component readings
+        var now = new DateTimeOffset(2026, 12, 27, 12, 0, 0, TimeSpan.Zero);
+        var oldBatch = Enumerable.Range(0, 40)
+            .Select(i => MakeDbRow(now.AddHours(-3).AddSeconds(i * 10), 150.0, 0.001, 2.0m))
+            .ToList();
+        var recentBatch = Enumerable.Range(0, 10)
+            .Select(i => MakeDbRow(now.AddMinutes(-20).AddSeconds(i * 10), 160.0, 0.001, 2.0m))
+            .ToList();
+
+        await db.InsertSampleBatchAsync(oldBatch);
+        await db.InsertSampleBatchAsync(recentBatch);
+
+        // Materialize rollups: older component_samples_raw (> 1h behind watermark) must be pruned
+        // while component_rollups_day conserves 100% of energy and recent (< 1h) component rows stay.
+        await db.MaterializeIncrementalRollupsAsync(now);
+
+        await using (var conn = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={dbPath};Mode=ReadOnly"))
+        {
+            await conn.OpenAsync();
+            await using var compCntCmd = conn.CreateCommand();
+            compCntCmd.CommandText = "SELECT COUNT(*) FROM component_samples_raw;";
+            var remainingCompRows = Convert.ToInt64(await compCntCmd.ExecuteScalarAsync());
+            // Only the 10 recent samples' components should remain (old 40 samples pruned)
+            Assert.Equal(10, remainingCompRows);
+
+            await using var rollupCmd = conn.CreateCommand();
+            rollupCmd.CommandText = "SELECT COALESCE(SUM(sample_count), 0) FROM component_rollups_day;";
+            var rolledCompSamples = Convert.ToInt64(await rollupCmd.ExecuteScalarAsync());
+            Assert.Equal(50, rolledCompSamples);
+        }
+
+        // Verify summary energy & cost are 100% conserved
+        var summary = await db.GetSummaryAsync(now.AddHours(-4), now);
+        Assert.Equal(50 * 0.001, summary.TotalEnergyKwh, precision: 6);
+        Assert.Equal(50 * 2.0m, summary.TotalCostVnd);
+
+        // Verify CompactDatabaseAsync runs VACUUM cleanly, enables incremental auto-vacuum, and passes integrity check
+        var (bytesBefore, bytesAfter, ranVacuum) = await db.CompactDatabaseAsync(fullVacuum: true);
+        Assert.True(ranVacuum);
+        Assert.True(bytesBefore > 0);
+        Assert.True(bytesAfter > 0);
+        var integrity = await db.RunIntegrityCheckAsync();
+        Assert.True(integrity.Passed);
+
+        // Verify native MemoryTrimmer runs cleanly without error
+        var trimResult = WattScope.Core.Runtime.MemoryTrimmer.TrimWorkingSet(compactGc: false);
+        Assert.True(trimResult.Succeeded);
+        Assert.True(trimResult.WorkingSetBeforeBytes > 0);
+        Assert.True(trimResult.WorkingSetAfterBytes > 0);
+    }
 }

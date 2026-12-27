@@ -48,6 +48,36 @@ public sealed class SqliteTelemetryDatabase : ITelemetryDatabase, IAsyncDisposab
         _connectionString = builder.ToString();
     }
 
+    /// <summary>
+    /// Fast startup path for UI processes when the database is already initialized and
+    /// at the latest schema version (avoids blocking UI launch with a full multi-hundred-MB
+    /// PRAGMA integrity_check that the background collector already owns).
+    /// </summary>
+    public async Task EnsureReadyForUiAsync(CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        if (File.Exists(_databasePath) && new FileInfo(_databasePath).Length > 0)
+        {
+            try
+            {
+                await using var conn = await OpenConfiguredConnectionAsync(cancellationToken).ConfigureAwait(false);
+                await using var cmd = conn.CreateCommand();
+                cmd.CommandText = "SELECT COALESCE(MAX(version), 0) FROM schema_migrations;";
+                var ver = Convert.ToInt32(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) ?? 0);
+                if (ver >= SchemaMigrations.LatestVersion)
+                {
+                    return;
+                }
+            }
+            catch
+            {
+                // Fall through to full InitializeAsync (migrations / corruption recovery).
+            }
+        }
+
+        await InitializeAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
@@ -109,7 +139,7 @@ public sealed class SqliteTelemetryDatabase : ITelemetryDatabase, IAsyncDisposab
         {
             await using var conn = await OpenConfiguredConnectionAsync(cancellationToken).ConfigureAwait(false);
             await using var cmd = conn.CreateCommand();
-            cmd.CommandText = "PRAGMA wal_checkpoint(TRUNCATE);";
+            cmd.CommandText = "PRAGMA wal_checkpoint(TRUNCATE); PRAGMA shrink_memory;";
             await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             await conn.CloseAsync().ConfigureAwait(false);
         }
@@ -117,6 +147,127 @@ public sealed class SqliteTelemetryDatabase : ITelemetryDatabase, IAsyncDisposab
         {
             _writeGate.Release();
         }
+    }
+
+    public async Task ShrinkMemoryAsync(CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        await using var conn = await OpenConfiguredConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "PRAGMA shrink_memory;";
+        await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<(long BytesBefore, long BytesAfter, bool RanVacuum)> CompactDatabaseAsync(
+        bool fullVacuum = false,
+        CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        await _writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        var ranVacuum = false;
+        var reclaimedPages = false;
+        long bytesBefore = GetTotalDatabaseBytesOnDisk();
+
+        try
+        {
+            await using (var conn = await OpenConfiguredConnectionAsync(cancellationToken).ConfigureAwait(false))
+            {
+                await using (var cp = conn.CreateCommand())
+                {
+                    cp.CommandText = "PRAGMA wal_checkpoint(TRUNCATE);";
+                    await cp.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                }
+
+                long pageCount = 0;
+                long freelistCount = 0;
+                long autoVacuum = 0;
+
+                await using (var pc = conn.CreateCommand())
+                {
+                    pc.CommandText = "PRAGMA page_count;";
+                    pageCount = Convert.ToInt64(await pc.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) ?? 0L);
+                }
+                await using (var fc = conn.CreateCommand())
+                {
+                    fc.CommandText = "PRAGMA freelist_count;";
+                    freelistCount = Convert.ToInt64(await fc.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) ?? 0L);
+                }
+                await using (var av = conn.CreateCommand())
+                {
+                    av.CommandText = "PRAGMA auto_vacuum;";
+                    autoVacuum = Convert.ToInt64(await av.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) ?? 0L);
+                }
+
+                bool shouldFullVacuum = fullVacuum ||
+                                        freelistCount > 4096 ||
+                                        (pageCount > 1024 && freelistCount * 4 >= pageCount);
+
+                if (shouldFullVacuum)
+                {
+                    if (autoVacuum != 2)
+                    {
+                        await using var setAv = conn.CreateCommand();
+                        setAv.CommandText = "PRAGMA auto_vacuum = INCREMENTAL;";
+                        await setAv.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                    }
+
+                    await using var vac = conn.CreateCommand();
+                    vac.CommandTimeout = 120;
+                    vac.CommandText = "VACUUM;";
+                    await vac.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                    ranVacuum = true;
+                    reclaimedPages = true;
+
+                    await using var cp2 = conn.CreateCommand();
+                    cp2.CommandText = "PRAGMA wal_checkpoint(TRUNCATE);";
+                    await cp2.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                }
+                else if (autoVacuum == 2 && freelistCount > 0)
+                {
+                    await using var incVac = conn.CreateCommand();
+                    incVac.CommandText = "PRAGMA incremental_vacuum(2000);";
+                    await incVac.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                    reclaimedPages = true;
+                }
+
+                await using (var shrink = conn.CreateCommand())
+                {
+                    shrink.CommandText = "PRAGMA shrink_memory;";
+                    await shrink.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                }
+            }
+
+            if (ranVacuum || reclaimedPages)
+            {
+                SqliteConnection.ClearAllPools();
+            }
+
+            long bytesAfter = GetTotalDatabaseBytesOnDisk();
+            return (bytesBefore, bytesAfter, ranVacuum);
+        }
+        finally
+        {
+            _writeGate.Release();
+        }
+    }
+
+    private long GetTotalDatabaseBytesOnDisk()
+    {
+        long total = 0;
+        foreach (var path in new[] { _databasePath, _databasePath + "-wal", _databasePath + "-shm" })
+        {
+            try
+            {
+                if (File.Exists(path))
+                {
+                    total += new FileInfo(path).Length;
+                }
+            }
+            catch
+            {
+            }
+        }
+        return total;
     }
 
     public async Task InsertSampleBatchAsync(
@@ -1744,6 +1895,19 @@ public sealed class SqliteTelemetryDatabase : ITelemetryDatabase, IAsyncDisposab
         VerifyEnergyConserved("component_samples_raw -> component_rollups_day", expectedCompEnergyWh, rolledCompEnergyWh);
 
         await WriteWatermarkAsync(conn, tx, SchemaMigrations.RollupWatermarkKey, maxProcessedTsMs, cancellationToken).ConfigureAwait(false);
+
+        // Once component_samples_raw is safely materialized into component_rollups_day,
+        // prune older per-second component rows beyond a 1-hour diagnostic buffer to prevent
+        // multi-hundred-MB database growth (component_rollups_day retains full daily history).
+        var componentPruneCutoffMs = maxProcessedTsMs - HourMs;
+        if (componentPruneCutoffMs > 0)
+        {
+            await using var pruneCompCmd = conn.CreateCommand();
+            pruneCompCmd.Transaction = tx;
+            pruneCompCmd.CommandText = "DELETE FROM component_samples_raw WHERE timestamp_unix_ms <= @comp_cutoff;";
+            pruneCompCmd.Parameters.AddWithValue("@comp_cutoff", componentPruneCutoffMs);
+            await pruneCompCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
     }
 
     private static async Task DeleteExpiredRawAndComponentsAsync(
@@ -2186,6 +2350,10 @@ public sealed class SqliteTelemetryDatabase : ITelemetryDatabase, IAsyncDisposab
             PRAGMA temp_store=MEMORY;
             PRAGMA busy_timeout=5000;
             PRAGMA foreign_keys=ON;
+            PRAGMA cache_size=-2000;
+            PRAGMA mmap_size=0;
+            PRAGMA wal_autocheckpoint=1000;
+            PRAGMA journal_size_limit=8388608;
             """;
         await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }

@@ -115,7 +115,7 @@ public sealed record AppSettings
     public int RawRetentionDays { get; init; } = 7;
     public int MinuteRetentionDays { get; init; } = 90;
     public int HourRetentionDays { get; init; } = 730;
-    public int AppRetentionDays { get; init; } = 30;
+    public int AppRetentionDays { get; init; } = 3;
     public PowerModelConfig PowerModel { get; init; } = new();
     public SmartMeterConfig SmartMeter { get; init; } = new();
     public AlertPolicy Alerts { get; init; } = new();

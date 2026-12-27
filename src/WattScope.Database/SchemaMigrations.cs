@@ -194,6 +194,19 @@ internal static class SchemaMigrations
 
     private static async Task ApplyV1Async(SqliteConnection connection, CancellationToken cancellationToken)
     {
+        // Enable incremental auto-vacuum on newly initialized databases before creating tables
+        // so periodic retention can reclaim dead pages without expensive full rebuilds.
+        try
+        {
+            await using var avCmd = connection.CreateCommand();
+            avCmd.CommandText = "PRAGMA auto_vacuum = INCREMENTAL;";
+            await avCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Non-fatal if DB already contains pages (CompactDatabaseAsync enables it on next VACUUM).
+        }
+
         await using var tx = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         try
         {
