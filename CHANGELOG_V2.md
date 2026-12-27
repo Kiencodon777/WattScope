@@ -1,4 +1,23 @@
-# WattScope V2.1.0 — Changelog (`CHANGELOG_V2.md`)
+# WattScope V2.2.0 — Changelog (`CHANGELOG_V2.md`)
+
+## Phiên bản `2.2.0` (Hybrid Native Rust Collector + WPF Liquid Glass UI)
+
+1. **Viết lại hoàn toàn `WattScope.BackgroundService` bằng Rust (`src/WattScope.BackgroundService.Rs`):**
+   - Xuất file đơn native x64 `WattScope.BackgroundService.exe` dung lượng chỉ **`2,15 MB`** (nhúng tĩnh SQLite3, không cần .NET runtime/GC/WMI COM khi chạy nền 24/7).
+   - **Tương thích 100% plug-and-play với giao diện WPF `WattScope.exe` hiện tại** (giữ nguyên toàn bộ Liquid Glass V2, đóng UI là `0 MB` RAM): hỗ trợ đủ cả 16 lệnh IPC qua Named Pipe `\\.\pipe\WattScope.Telemetry.v1` (4 worker overlapped I/O + SDDL DACL chuẩn bảo mật), dùng chung trực tiếp file SQLite WAL `C:\ProgramData\WattScope\wattscope.db` và hỗ trợ đầy đủ Windows SCM Service (`WattScopeService`) cùng sự kiện nguồn `Suspend / Resume`.
+2. **Đọc cảm biến phần cứng native không cần WMI COM:**
+   - CPU RAPL & ACPI Power Meter qua Win32 PDH (`Energy Meter`, `Power Meter`, `PhysicalDisk`).
+   - NVIDIA GPU qua nạp động `nvml.dll` (hỗ trợ cả `nvmlDeviceGetPowerUsage`, `nvmlDeviceGetSamples(NVML_TOTAL_POWER_SAMPLES)` cho GTX 1050 Ti/Pascal và mô hình giới hạn `u_eff`).
+   - RAM & Bo mạch chủ qua bảng firmware SMBIOS (`GetSystemFirmwareTable('RSMB')` Type 2/3/17 + `GlobalMemoryStatusEx`), ổ cứng qua `DeviceIoControl(IOCTL_STORAGE_QUERY_PROPERTY)`, màn hình qua Registry EDID (hoạt động cả trong Session 0) kết hợp `dxva2.dll` DDC/CI.
+   - Xác minh biểu giá bán lẻ EVNSPC trực tuyến bằng native `WinHTTP` (dùng SChannel sẵn có của Windows, không nhúng OpenSSL/rustls).
+3. **Kết quả Benchmark thực tế (30 giây ổn định trên i5-11400F + GTX 1050 Ti + MSI MP223):**
+   - **Working Set RAM:** `6,05 MB` trung bình (`6,46 MB` tối đa) — giảm **`92,6%`** so với bản .NET 8 v2.1.0 (`81,88 MB`) và giảm **`97,0%`** so với v2.0.0 (`199,05 MB`).
+   - **Private Memory:** `22,60 MB` trung bình — giảm **`77,7%`** so với bản .NET 8 v2.1.0 (`101,36 MB`).
+   - **CPU & IPC:** `0,278%` CPU trung bình; IPC RTT `p50 = 0,83 ms`, `p99 = 1,05 ms`; số Handle giảm từ `746 → 379`.
+   - **Kiểm thử tự động:** `4 / 4` Rust unit tests + `117 / 117` C# xUnit tests PASSED (bao gồm `RustCollectorCompatibilityTests` kiểm chứng trực tiếp `IpcPipeClient` WPF ↔ Rust Collector ↔ `SqliteTelemetryDatabase`).
+   - **Đóng gói gọn hơn:** `WattScopeSetup.exe` `8,19 MB`, `WattScope-Portable.zip` `7,83 MB`.
+
+---
 
 ## Phiên bản `2.1.0` (Tối ưu RAM siêu nhẹ & Chống phình SQLite)
 

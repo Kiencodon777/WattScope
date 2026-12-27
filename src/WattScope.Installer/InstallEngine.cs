@@ -16,7 +16,7 @@ public sealed class InstallEngine
     private const string RunRegistrySubKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string RunValueName = "WattScope";
     private const string InstalledManifestName = "wattscope.install.manifest";
-    public const string AppVersion = "2.0.0";
+    public const string AppVersion = "2.2.0";
 
     public async Task<(bool Success, string Summary)> InstallAsync(
         InstallOptions options,

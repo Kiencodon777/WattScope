@@ -1,7 +1,7 @@
 #Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-    Upgrades installed WattScope to v2.1.0 (native low-RAM GC + self-trimming Working Set)
+    Upgrades installed WattScope to v2.2.0 (Hybrid Native Rust BackgroundService ~10-15 MB RAM 24/7 + WPF Liquid Glass UI)
     and safely compacts a bloated ProgramData\WattScope\wattscope.db without losing any
     energy history, rollups, tariffs, or settings.
 #>
@@ -114,7 +114,7 @@ if (-not $SkipInstall) {
     if (-not (Test-Path $setupExe)) {
         throw "Installer not found at '$setupExe'. Run scripts\package.ps1 first."
     }
-    Write-Host "`n=== 3. Installing WattScope v2.1.0 to '$InstallDir' ===" -ForegroundColor Cyan
+    Write-Host "`n=== 3. Installing WattScope v2.2.0 (Rust Collector + WPF UI) to '$InstallDir' ===" -ForegroundColor Cyan
     & $setupExe --install --dir "$InstallDir" --service --silent
     if ($LASTEXITCODE -ne 0) { throw "WattScopeSetup.exe failed with exit code $LASTEXITCODE" }
 }

@@ -37,12 +37,13 @@ try {
     Copy-Item -Path (Join-Path $appDir "*") -Destination $portableStage -Recurse -Force
     Set-Content -Path (Join-Path $portableStage "portable.flag") -Value "portable=true" -Encoding ASCII
     @"
-WattScope - PC Energy Monitor (Portable Edition v2.1.0)
-=======================================================
-1. Run WattScope.exe (it automatically starts WattScope.BackgroundService.exe in --user-mode --portable).
-2. All telemetry database (wattscope.db), logs, backups, and cache stay inside .\data\ next to WattScope.exe.
-3. Requires .NET 8 Desktop Runtime (x64) on Windows 10/11 64-bit.
-4. No kernel drivers disabled; non-Admin compatible (CPU RAPL via Windows Energy Meter + NVML/DXGI/DDC-CI/WMI).
+WattScope - PC Energy Monitor (Portable Edition v2.2.0 Hybrid Rust + WPF)
+=========================================================================
+1. Run WattScope.exe (it automatically starts the native Rust WattScope.BackgroundService.exe in --user-mode --portable).
+2. Background collector is native Rust (~2.2 MB binary, ~10-15 MB RAM 24/7, zero .NET GC overhead when UI is closed).
+3. All telemetry database (wattscope.db), logs, backups, and cache stay inside .\data\ next to WattScope.exe.
+4. UI requires .NET 8 Desktop Runtime (x64) on Windows 10/11 64-bit.
+5. No kernel drivers disabled; non-Admin compatible (CPU RAPL via Windows Energy Meter + NVML/DDC-CI/SMBIOS/EDID).
 "@ | Set-Content -Path (Join-Path $portableStage "README.txt") -Encoding UTF8
 
     if (Test-Path $portableZip) {
